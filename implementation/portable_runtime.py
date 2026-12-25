@@ -159,10 +159,54 @@ def _computer_info(row):
         '% DateTime : '+time.strftime('%c %Z')])+'\n'
 
 
+def _run_certifier(row,call,work,stem,environment,native,cancel):
+    """Check the certificate the solver wrote to {{certificate}}, as call.sh does: under the limiter
+    (or the native supervisor) with the certifier's limits. Returns its result and measurements."""
+    certificate=Path(environment['CERTIFICATE_FILE']);certifier=row['certifier']
+    if not (certificate.is_dir() or (certificate.is_file() and certificate.stat().st_size)):return 'no-certificate',{}
+    logs={name:work/(stem+suffix) for name,suffix in {'CERTIFIER_LOG':'.certifier.log','CERTIFIER_STDERR_LOG':'.certifier-stderr.log',
+          'CERTIFIER_COMBINED_LOG':'.certifier-combined.log','CERTIFIER_WATCHER_LOG':'.certifier-watcher.log','CERTIFIER_VAR_FILE':'.certifier.var',
+          'CERTIFIER_STATUS_FILE':'.certifier-status'}.items()}
+    environment={**environment,**{key:str(path) for key,path in logs.items()}}
+    with (work/(stem+'.certifier-limiter-stdout.log')).open('wb') as outer,(work/(stem+'.controller.log')).open('ab') as diagnostics:
+        if native:
+            metrics=supervise(['bash',str(call/'certify.sh')],environment=environment,cpu_limit=certifier['cpu_limit'],wall_limit=certifier['wc_limit'],
+                              memory_mib=math.ceil(certifier['mem_limit']/2**20),stdout=outer,stderr=diagnostics,cancel=cancel)
+        else:
+            metrics=supervise(['bash',str(call/'certifier_limiter.sh')],environment=environment,wall_limit=certifier['wc_limit']+25 if certifier['wc_limit'] else 0,
+                              stdout=outer,stderr=diagnostics,cancel=cancel)
+            if logs['CERTIFIER_WATCHER_LOG'].is_file():
+                for line in logs['CERTIFIER_WATCHER_LOG'].read_text(errors='replace').splitlines():
+                    if line.startswith('Max. memory (cumulated for all children) (KiB):'):metrics['max_memory_kib']=line.split(':',1)[1].strip()
+                    elif line.startswith('Maximum memory exceeded:'):metrics['memory_out']=True
+            values={}
+            if logs['CERTIFIER_VAR_FILE'].is_file():values=dict(line.split('=',1) for line in logs['CERTIFIER_VAR_FILE'].read_text().splitlines() if '=' in line and not line.startswith('#'))
+            if values.get('CPUTIME'):metrics['cpu_seconds']=float(values['CPUTIME'])
+            if values.get('WCTIME'):metrics['wall_seconds']=float(values['WCTIME'])
+            metrics['memory_out']=metrics['memory_out'] or values.get('MEMOUT')=='true'
+            metrics['timed_out']=metrics['timed_out'] or values.get('TIMEOUT')=='true'
+    if logs['CERTIFIER_COMBINED_LOG'].is_file() and not logs['CERTIFIER_COMBINED_LOG'].stat().st_size:logs['CERTIFIER_COMBINED_LOG'].unlink()
+    # The certifier's own exit status (see certify.sh), not the limiter's: runsolver exits with 0 regardless.
+    status=logs['CERTIFIER_STATUS_FILE'].read_text().strip() if logs['CERTIFIER_STATUS_FILE'].is_file() else ''
+    result=certifier_verdict(metrics['status']=='interrupted',metrics['memory_out'],metrics['timed_out'],status)
+    return result,dict(return_code=status,cpu=round(metrics['cpu_seconds'],3),wall=round(metrics['wall_seconds'],3),memory_kib=metrics['max_memory_kib'])
+
+
+def certifier_verdict(interrupted,memory_out,timed_out,status):
+    """The certifier's result, as call.sh decides it, from its exit STATUS (text; empty if it wrote none)."""
+    if interrupted:return 'interrupted'
+    if memory_out:return 'memory-out'
+    if timed_out:return 'timeout'
+    if not status.isdigit():return 'error'
+    code=int(status)
+    # 126 and 127: the certifier could not be run; 128+N: it was killed by signal N.
+    return 'certified' if code==0 else 'error' if code in (126,127) or code>=128 else 'rejected'
+
+
 def run_pair(job,row,batch_id,cancel=lambda:False):
     """Run generated solver/postprocessor scripts and publish the standard archive."""
     import szs
-    from postprocessing import parse_data
+    from postprocessing import apply_certifier, parse_data
     from slurmy import RESULT_COLUMNS
     task=row['task_id'];call=job/'calls'/str(task);started=time.time()
     metadata=json.loads((job/'metadata.json').read_text());native=metadata.get('portable_limiter',False)
@@ -178,7 +222,7 @@ def run_pair(job,row,batch_id,cancel=lambda:False):
             'SOLVER_LOG':'.solver-combined.log','SOLVER_STDOUT_LOG':'.solver.log','SOLVER_STDERR_LOG':'.solver-stderr.log',
             'WATCHER_LOG':'.watcher.log','VAR_FILE':'.var','CONTROLLER_LOG':'.controller.log'}.items()}
         environment={**os.environ,**{key:str(path) for key,path in paths.items()},'JOB_DIR':str(job),'CALL_DIR':str(call),
-                     'OMP_NUM_THREADS':str(row['cores']*row['threads_per_core'])}
+                     'OMP_NUM_THREADS':str(row['cores']*row['threads_per_core']),'CERTIFICATE_FILE':str(work/(stem+'.certificate'))}
         axioms=job/'rootfs/.slurmy-tptp'
         from local_backend import settings
         from slurmy_archives import TPTP_DEFAULT_VERSION
@@ -238,6 +282,17 @@ def run_pair(job,row,batch_id,cancel=lambda:False):
             elif post_code:post_error=f'Postprocessor exited with status {post_code}.'
             data=parse_data(post.read_text(errors='replace'))
             (work/(stem+'.postprocess.json')).write_text(json.dumps(data))
+        # As in call.sh: the certifier runs only for a Success within the solver's limits.
+        if (not solver_interrupted and row.get('certifier') and metrics['status'] not in {'time-limit','memory-limit'} and metrics['return_code']<128
+                and szs.ontology(szs.canonical(data.get('status','')))=='Success'):
+            update('certifying')
+            result,measurements=_run_certifier(row,call,work,stem,environment,native,cancel)
+            if result=='interrupted':
+                # A stop during the check leaves the pair unfinished, so Resume runs it again.
+                solver_interrupted=True;metrics['status']='interrupted'
+            else:
+                apply_certifier(data,result,row['certifier']['required'],**measurements)
+                (work/(stem+'.postprocess.json')).write_text(json.dumps(data))
         canonical=szs.canonical(data.get('status',''));output=szs.data_form(data.get('output',''))
         if not szs.mnemonic(canonical):canonical=''
         if not szs.data_mnemonic(output):output=''

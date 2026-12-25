@@ -4,6 +4,9 @@
 known canonical status, known canonical output form, execution classification,
 and raw status. Missing or unknown canonical fields are empty lines. The raw
 status and JSON preserve custom values; no value is interpreted as a command.
+
+With ``--certifier RESULT``, the verdict of the solver's certifier is added to the
+data (see apply_certifier).
 """
 from __future__ import annotations
 
@@ -54,15 +57,55 @@ def parse_data(text: str | Iterable[str]) -> dict[str, str]:
     return result
 
 
+# What the certifier found: the value of "certified" and the text added to the display.
+CERTIFIER_RESULTS = {'certified': ('yes', 'certified'), 'rejected': ('no', 'non-certified'),
+                     'no-certificate': ('no', 'no certificate'), 'timeout': ('unchecked', 'certifier timeout'),
+                     'memory-out': ('unchecked', 'certifier memory out'), 'error': ('unchecked', 'certifier error'),
+                     'interrupted': ('unchecked', 'unchecked')}
+
+
+def apply_certifier(data: dict[str, str], result: str, required: bool = False, **measurements) -> dict[str, str]:
+    """Add the certifier's verdict to postprocessing DATA (changed in place and returned).
+
+    The result is kept as certifier=RESULT with the certifier's measurements
+    (certifier_cpu, certifier_wall, certifier_memory_kib, certifier_return_code). Only
+    for a Success, the status the solver claims and the certificate is about, is it
+    also kept as certified=yes, no or unchecked, as TermComp.py reports it, and added
+    to the display text. If a certificate is required, a Success whose certificate was
+    rejected or missing becomes an Error, and one whose certificate could not be
+    checked Unknown; the solver's status is kept as claimed_status.
+    """
+    data['certifier'] = result
+    for name, value in measurements.items():
+        if value not in (None, ''):
+            data['certifier_' + name] = str(value)
+    if szs.ontology(szs.canonical(data.get('status', ''))) != 'Success':
+        return data
+    certified, text = CERTIFIER_RESULTS[result]
+    data['certified'] = certified
+    data['display'] = f"{data['display']}, {text}" if data.get('display') else text
+    if required and certified != 'yes':
+        data['claimed_status'] = data['status']
+        data['status'] = 'Error' if certified == 'no' else 'Unknown'
+    return data
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('log', help='postprocessor stdout log')
+    parser.add_argument('--certifier', choices=sorted(CERTIFIER_RESULTS), help="the certifier's result")
+    parser.add_argument('--certificate-required', action='store_true')
+    for name in ('return-code', 'cpu', 'wall', 'memory-kib'):
+        parser.add_argument('--certifier-' + name, default='')
     args = parser.parse_args(argv)
     try:
         with open(args.log, encoding='utf-8', errors='replace') as stream:
             data = parse_data(stream)
     except OSError as exc:
         parser.exit(1, f'{parser.prog}: {exc}\n')
+    if args.certifier:
+        apply_certifier(data, args.certifier, args.certificate_required, return_code=args.certifier_return_code,
+                        cpu=args.certifier_cpu, wall=args.certifier_wall, memory_kib=args.certifier_memory_kib)
     status = szs.canonical(data.get('status', ''))
     if not szs.mnemonic(status):
         status = ''

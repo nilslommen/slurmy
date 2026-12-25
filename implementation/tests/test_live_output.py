@@ -20,7 +20,7 @@ from starexec_export import export as starexec_export
 
 
 class LiveOutputTests(unittest.TestCase):
-    def run_capture(self, command, wall=5, computer_info=False, environment="", problem_name="example.p", postprocessor_code=None, postprocessor_mode="default", postprocessor_timeout=30, cancel_post=False, postprocessor_command=None, native_capture=True):
+    def run_capture(self, command, wall=5, computer_info=False, environment="", problem_name="example.p", postprocessor_code=None, postprocessor_mode="default", postprocessor_timeout=30, cancel_post=False, postprocessor_command=None, native_capture=True, certifier_code=None, certifier_required=False, certifier_wc_limit='', plain_limiter=False):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
@@ -36,6 +36,11 @@ class LiveOutputTests(unittest.TestCase):
         if postprocessor_code is not None:
             postprocessor.mkdir();(postprocessor/'post.py').write_text(postprocessor_code)
             row.update(postprocessor_mode='custom',postprocessor_directory=str(postprocessor),postprocessor_command=postprocessor_command or '/usr/bin/python3 ./post.py --label=example')
+        certifier=root/'certifier tools'
+        if certifier_code is not None:
+            certifier.mkdir();(certifier/'check.sh').write_text(certifier_code)
+            row.update(certifier_directory=str(certifier),certifier_command='bash check.sh {{certificate}}',
+                       certifier_required=str(certifier_required).lower(),certifier_wc_limit=certifier_wc_limit)
         with (root/'jobpairs.csv').open('w',newline='') as stream:
             writer=csv.DictWriter(stream,fieldnames=COLUMNS);writer.writeheader();writer.writerow(row)
         (root/'building.txt').write_text(str(runtime)+'\n\n')
@@ -45,6 +50,8 @@ class LiveOutputTests(unittest.TestCase):
             ' --timestamp --add-eof {{solver_command}}')
         if not native_capture:
             limiter=root/'limiter.txt';limiter.write_text(limiter.read_text().replace(' --solver-data {{solver_log}}',''))
+        if plain_limiter:
+            limiter=root/'limiter.txt';limiter.write_text(limiter.read_text().replace(' --watcher-data {{watcher_log}} --var {{var_file}}',''))
         generate(root/'jobpairs.csv',root/'building.txt',root/'limiter.txt',get_computer_info=computer_info)
         job=root/'submit.sh.files'
         (job/'GetComputerInfo').write_text("printf '0.00/0.00\\t%% Computer : test-node\\n'\n")
@@ -54,6 +61,8 @@ class LiveOutputTests(unittest.TestCase):
             paths=(job/'archive-paths.txt').read_bytes().decode().split('\x00')
             self.assertIn(str(postprocessor).lstrip('/'),paths)
             shutil.copytree(postprocessor,job/'rootfs'/str(postprocessor).lstrip('/'))
+        if certifier.is_dir():
+            shutil.copytree(certifier,job/'rootfs'/str(certifier).lstrip('/'))
         for folder in ('results/index','progress'): (job/folder).mkdir(parents=True,exist_ok=True)
         arguments=['bash',str(job/'call.sh'),'0','0'];environment={**os.environ,'JOB_DIR':str(job)}
         if cancel_post:
@@ -120,6 +129,36 @@ print('postprocessor diagnostic',file=sys.stderr)
         self.assertEqual(json.loads(row['postprocess_data']),{'status':'sat','score':'42','note':'a, "b" = c'})
         self.assertEqual(row['postprocess_return_code'],'0');self.assertEqual(row['postprocess_error'],'')
         self.assertIn(b'custom report',logs['postprocessor']);self.assertIn(b'postprocessor diagnostic',logs['postprocessor-stderr'])
+
+    def test_certifier_checks_the_certificate_under_its_own_limits(self):
+        solver='echo "% SZS status Theorem"; printf %s "$PROOF" > {{certificate}}'
+        check='echo "checking $1"; grep -q proved "$1"'
+        _,row,logs=self.run_capture(solver,environment='PROOF=proved',certifier_code=check,certifier_required=True)
+        data=json.loads(row['postprocess_data'])
+        self.assertEqual((row['szs_status'],row['status'],data['certified'],data['display']),('Theorem','ok','yes','certified'))
+        self.assertIn(b'checking',logs['certifier']);self.assertIn('certifier_wall',data)
+        _,row,_=self.run_capture(solver,environment='PROOF=wrong',certifier_code=check,certifier_required=True)
+        data=json.loads(row['postprocess_data'])
+        self.assertEqual((row['szs_status'],data['display'],data['claimed_status']),('Error','non-certified','Theorem'))
+        # runsolver exits with 0 whatever its child did; without its watcher log, the certifier's own status decides.
+        _,row,_=self.run_capture(solver,environment='PROOF=wrong',certifier_code=check,certifier_required=True,plain_limiter=True)
+        self.assertEqual((row['szs_status'],json.loads(row['postprocess_data'])['certifier']),('Error','rejected'))
+        # A certifier that cannot be run leaves the certificate unchecked.
+        _,row,_=self.run_capture(solver,environment='PROOF=proved',certifier_code='./missing-lean "$1"',certifier_required=True)
+        data=json.loads(row['postprocess_data'])
+        self.assertEqual((row['szs_status'],data['certifier'],data['certifier_return_code']),('Unknown','error','127'))
+        # Without a Success, there is nothing to certify.
+        _,row,logs=self.run_capture('echo "% SZS status GaveUp"; printf proved > {{certificate}}',certifier_code=check,certifier_required=True)
+        self.assertEqual(row['szs_status'],'GaveUp');self.assertNotIn('certifier',json.loads(row['postprocess_data']));self.assertNotIn('certifier',logs)
+        # Without a certificate, the certifier does not run.
+        _,row,logs=self.run_capture('echo "% SZS status Theorem"',certifier_code=check)
+        self.assertEqual((row['szs_status'],json.loads(row['postprocess_data'])['certifier']),('Theorem','no-certificate'))
+        self.assertNotIn('certifier',logs)
+        # The certifier's own WC limit stops it; the solver's result stays.
+        _,row,_=self.run_capture(solver,environment='PROOF=proved',certifier_code='sleep 30',certifier_wc_limit='1',certifier_required=True)
+        data=json.loads(row['postprocess_data'])
+        self.assertEqual((row['szs_status'],row['timed_out'],data['certifier'],data['display'],data['claimed_status']),
+                         ('Unknown','false','timeout','certifier timeout','Theorem'))
 
     def test_streams_are_captured_without_limiter_solver_data_option(self):
         _,row,logs=self.run_capture("printf '%% SZS status Theorem\\n'",native_capture=False)

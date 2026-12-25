@@ -79,6 +79,14 @@ class LocalBackendTests(unittest.TestCase):
         self.assertEqual({path.name:path.read_bytes() for path in dated.iterdir()},before)
         self.assertEqual(download.list_jobs(host='local')[0].id,identifier)
 
+    def test_certifier_memory_counts_against_the_local_budget(self):
+        checker=self.directory/'checker';checker.mkdir();(checker/'check.sh').write_text('exit 0\n')
+        rows=[dict(solver_name='Example',solver_directory=str(self.runtime),command='./solver {{problem}}',problem=str(self.problem),cores=1,threads_per_core=1,wc_limit=1,cpu_limit=1,mem_limit='64MiB',cpus='auto',exclusive_cpu='false',exclusive_node='false',
+                   certifier_directory=str(checker),certifier_command='sh check.sh {{certificate}}',certifier_mem_limit='1GiB')]
+        (self.workflow/'solver-problem-pairs.csv').write_text(workflows.csv_text(rows))
+        local.prepare(self.workflow)
+        with self.assertRaisesRegex(ValueError,'certifier memory limit exceeds the local execution budget'):local.dispatch(self.workflow)
+
     def test_stop_resume_preserves_finished_pairs_and_committed_inputs(self):
         self.solver.write_text('#!/bin/sh\nsleep .3\necho "% SZS status Theorem"\n')
         identifier=self.run_job()

@@ -566,16 +566,15 @@ if [[ ! -f "$archive_path" ]]; then
 fi
 
 stem=$(printf 'task_%09d_%s' "$TASK_ID" "$TASK_KEY")
+# The archive is listed once (size in field 3, name last); members are extracted as needed.
+listing=$(tar -tvzf "$archive_path" 2>/dev/null || true)
 emit_member() {
-    local kind=$1 suffix=$2 member="$stem.$2" size truncated half
-    if ! tar -tzf "$archive_path" "$member" >/dev/null 2>&1; then
-        member="./$member"
-        if ! tar -tzf "$archive_path" "$member" >/dev/null 2>&1; then
-            printf 'TASK_OUTPUT\0%s\0-1\0false\0\0' "$kind"
-            return
-        fi
+    local kind=$1 suffix=$2 member size truncated half
+    read -r size member < <(awk -v name="$stem.$2" '$NF == name || $NF == "./" name {print $3, $NF; exit}' <<< "$listing") || true
+    if [[ -z "$member" ]]; then
+        printf 'TASK_OUTPUT\0%s\0-1\0false\0\0' "$kind"
+        return
     fi
-    size=$(tar -tvzf "$archive_path" "$member" 2>/dev/null | awk 'NR == 1 {print $3}')
     [[ "$size" =~ ^[0-9]+$ ]] || size=0
     truncated=false
     printf 'TASK_OUTPUT\0%s\0%s\0' "$kind" "$size"
@@ -605,6 +604,11 @@ emit_member limiter_stdout limiter-stdout.log
 emit_member controller controller.log
 emit_member watcher watcher.log
 emit_member variables var
+emit_member certifier certifier.log
+emit_member certifier_stderr certifier-stderr.log
+emit_member certifier_combined certifier-combined.log
+emit_member certifier_watcher certifier-watcher.log
+emit_member certifier_variables certifier.var
 """
 
 
@@ -1366,6 +1370,11 @@ def parse_task_output(job_id: str, task_id: int, archive: str, data: bytes) -> T
         "controller": "Slurmy controller diagnostics",
         "watcher": "Runsolver watcher",
         "variables": "Runsolver variables",
+        "certifier": "Certifier stdout",
+        "certifier_stderr": "Certifier stderr",
+        "certifier_combined": "Certifier runsolver output",
+        "certifier_watcher": "Certifier runsolver watcher",
+        "certifier_variables": "Certifier runsolver variables",
     }
     index = 0
     while index < len(parts) and parts[index]:
@@ -1559,12 +1568,15 @@ head -c 1048577 -- "$file"
             import tarfile
             suffixes={'postprocessor':'.postprocessor.log','postprocessor_stderr':'.postprocessor-stderr.log',
                       'solver':'.solver.log','solver_combined':'.solver-combined.log','solver_stderr':'.solver-stderr.log',
-                      'limiter_stdout':'.limiter-stdout.log','controller':'.controller.log','watcher':'.watcher.log','variables':'.var'}
+                      'limiter_stdout':'.limiter-stdout.log','controller':'.controller.log','watcher':'.watcher.log','variables':'.var',
+                      'certifier':'.certifier.log','certifier_stderr':'.certifier-stderr.log','certifier_combined':'.certifier-combined.log',
+                      'certifier_watcher':'.certifier-watcher.log','certifier_variables':'.certifier.var'}
             protocol=[]
             with tarfile.open(path) as archive:
                 members=[member for member in archive if member.isfile()]
                 for kind,suffix in suffixes.items():
-                    member=next((item for item in members if item.name.endswith(suffix)),None)
+                    # Exactly STEM+SUFFIX: .watcher.log must not match .certifier-watcher.log.
+                    member=next((item for item in members if '.'+item.name.rsplit('/',1)[-1].partition('.')[2]==suffix),None)
                     data=archive.extractfile(member).read(1024*1024) if member else b''
                     protocol.extend([b'TASK_OUTPUT',kind.encode(),str(member.size if member else -1).encode(),
                                      b'true' if member and member.size>len(data) else b'false',base64.b64encode(data)])
