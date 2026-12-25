@@ -753,6 +753,8 @@ html[data-theme="dark"] .workflow-defaults .workflow-default-group[data-state="i
 #pairs-matrix-table thead tr:first-child th { top: 0; }
 #pairs-matrix-table thead th:not(:first-child) { text-align: right; }
 #pairs-matrix-table thead .matrix-success-row th { top: 27px; font-size: 12px; font-weight: 650; border-bottom: 2px solid var(--line); }
+#pairs-matrix-table thead .matrix-times-row th { top: 53px; }
+#pairs-matrix-table thead .matrix-certified-row th { top: 79px; }
 #pairs-matrix-table .matrix-total { text-align: right; font-variant-numeric: tabular-nums; }
 #pairs-matrix-table tbody th { position: sticky; left: 0; z-index: 1; background: var(--white); text-align: left; font-weight: 600; }
 #pairs-matrix-table .matrix-cell { font-variant-numeric: tabular-nums; }

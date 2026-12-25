@@ -25,7 +25,12 @@ from slurmy_archives import expand_axiom_pattern, expand_axiom_source, tptp_coll
 
 VERSION = "1.0.0"
 COLUMNS = ("solver_name", "command", "solver_directory", "problem", "wc_limit", "cpu_limit", "mem_limit", "cores",
-           "threads_per_core", "cpus", "exclusive_cpu", "exclusive_node", "omit_cpu_limit", "omit_wc_limit", "omit_mem_limit", "environment", "postprocessor_mode", "postprocessor_directory", "postprocessor_command", "postprocessor_timeout")
+           "threads_per_core", "cpus", "exclusive_cpu", "exclusive_node", "omit_cpu_limit", "omit_wc_limit", "omit_mem_limit", "environment", "postprocessor_mode", "postprocessor_directory", "postprocessor_command", "postprocessor_timeout",
+           "certifier_directory", "certifier_command", "certifier_wc_limit", "certifier_cpu_limit", "certifier_mem_limit", "certifier_required")
+# Columns a solvers.csv or solver-problem-pairs.csv may leave out.
+OPTIONAL_COLUMNS = {"solver_name", "threads_per_core", "exclusive_cpu", "exclusive_node", "omit_cpu_limit", "omit_wc_limit", "omit_mem_limit",
+                    "environment", "postprocessor_mode", "postprocessor_directory", "postprocessor_command", "postprocessor_timeout",
+                    "certifier_directory", "certifier_command", "certifier_wc_limit", "certifier_cpu_limit", "certifier_mem_limit", "certifier_required"}
 RESULT_COLUMNS = ("task_id", "complete", "status", "return_code", "wall_seconds",
                   "cpu_seconds", "user_seconds", "system_seconds", "cpu_usage_percent",
                   "max_virtual_memory_kib", "max_memory_kib", "timed_out", "memory_out",
@@ -98,7 +103,7 @@ def read_pairs(filename: Path, host=None, partition=None) -> list[dict]:
     with filename.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
         headers = reader.fieldnames or []
-        required = set(COLUMNS) - {"solver_name", "threads_per_core", "exclusive_cpu", "exclusive_node", "omit_cpu_limit", "omit_wc_limit", "omit_mem_limit", "environment", "postprocessor_mode", "postprocessor_directory", "postprocessor_command", "postprocessor_timeout"}
+        required = set(COLUMNS) - OPTIONAL_COLUMNS
         if len(headers) != len(set(headers)) or not required <= set(headers) or set(headers) - set(COLUMNS):
             raise SlurmyError(f"{filename}: columns must be {', '.join(COLUMNS)}; threads_per_core and exclusivity columns may be omitted")
         for row in reader:
@@ -177,13 +182,54 @@ def read_pairs(filename: Path, host=None, partition=None) -> list[dict]:
                 if not executable.is_file() and not (not words[0].startswith(('/','.')) and shutil.which(words[0])):
                     raise SlurmyError(f'{label}: postprocessor executable does not exist: {words[0]}')
                 task.update(postprocessor_directory=str(directory),postprocessor_command=command)
-            # The postprocessor is part of the configured pair identity.
+            certifier = read_certifier(row, task, filename, label)
+            if certifier:
+                task['certifier'] = certifier
+            # The postprocessor and certifier are part of the configured pair identity.
             task['task_key']=hashlib.sha256(json.dumps(task,sort_keys=True).encode()).hexdigest()[:16]
             task.setdefault('environment',{})
             tasks.append(task)
     if not tasks:
         raise SlurmyError("jobpairs.csv contains no solver-problem pairs")
     return tasks
+
+
+def pair_memory(task: dict) -> int:
+    """The memory a pair may use, in bytes: the larger of its solver's and certifier's limits (0 for no limit)."""
+    limits = [task['mem_limit']] + ([task['certifier']['mem_limit']] if task.get('certifier') else [])
+    return 0 if 0 in limits else max(limits)
+
+
+def read_certifier(row: dict, task: dict, filename: Path, label: str) -> dict | None:
+    """A solver's certifier: a command run after the solver, under the limiter with its own
+    limits (the solver's when left empty), that checks the certificate the solver wrote to
+    {{certificate}}. None when the row has no certifier."""
+    command = (row.get('certifier_command') or '').strip()
+    if not command and not (row.get('certifier_directory') or '').strip():
+        return None
+    directory = path_at(row.get('certifier_directory') or '', filename.parent)
+    if not row.get('certifier_directory') or not directory.is_dir():
+        raise SlurmyError(f'{label}: certifier directory does not exist')
+    if not command or '\x00' in command:
+        raise SlurmyError(f'{label}: enter a certifier command')
+    words = shlex.split(cluster_command(command))
+    while words and (words[0] == 'exec' or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', words[0])):
+        words.pop(0)
+    if not words:
+        raise SlurmyError(f'{label}: enter a certifier executable')
+    # A cluster: executable already exists on the cluster, as for solvers.
+    if not _CLUSTER_EXECUTABLE.search(command):
+        executable = path_at(words[0], directory)
+        if not executable.is_file() and not (not words[0].startswith(('/', '.')) and shutil.which(words[0])):
+            raise SlurmyError(f'{label}: certifier executable does not exist: {words[0]}')
+    def limit(key, parse):
+        value = str(row.get('certifier_' + key) or '').strip()
+        return parse(value) if value else task[key]
+    return dict(directory=str(directory), command=command,
+                wc_limit=limit('wc_limit', lambda value: nonnegative(value, f'{label}: certifier_wc_limit')),
+                cpu_limit=limit('cpu_limit', lambda value: nonnegative(value, f'{label}: certifier_cpu_limit')),
+                mem_limit=limit('mem_limit', memory_bytes),
+                required=boolean(row.get('certifier_required') or '', f'{label}: certifier_required'))
 
 
 @dataclass(frozen=True)
@@ -407,7 +453,8 @@ def generate(jobpairs: Path, building: Path, limiter_file: Path,
     limiter = re.sub(r"^\s*(?:'[^']*'|\"[^\"]*\"|\S+)", lambda _: remote_path(limiter_path), limiter, count=1)
     # Every command runs in its explicitly selected, mirrored solver directory.
     problems = {Path(t["problem"]) for t in tasks if not t['remote_problem']}
-    packaged_roots = set(roots + [Path(t['solver_root']) for t in tasks] + [Path(t['postprocessor_directory']) for t in tasks if t['postprocessor_mode']=='custom'])
+    packaged_roots = set(roots + [Path(t['solver_root']) for t in tasks] + [Path(t['postprocessor_directory']) for t in tasks if t['postprocessor_mode']=='custom']
+                         + [Path(t['certifier']['directory']) for t in tasks if t.get('certifier')])
     for task in tasks:
         command = cluster_command(task['command'])
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
@@ -420,7 +467,9 @@ def generate(jobpairs: Path, building: Path, limiter_file: Path,
             values["cpus"] = str(task["cpus"])
         values.update(mem_limit=str(math.ceil(task["mem_limit"] / 10**6)),
                       mem_limit_mib=str(math.ceil(task["mem_limit"] / 2**20)),
-                      problem=(shlex.quote(task['problem']) if task['remote_problem'] else remote_path(Path(task["problem"]))))
+                      problem=(shlex.quote(task['problem']) if task['remote_problem'] else remote_path(Path(task["problem"]))),
+                      # The pair's own file for a certificate, which its certifier checks.
+                      certificate='"$CERTIFICATE_FILE"')
         if task['postprocessor_mode']=='custom':
             post_words=shlex.split(task['postprocessor_command'])
             post_paths=[Path(word) for word in post_words if word.startswith('/') and any(Path(word).is_relative_to(root) for root in packaged_roots)]
@@ -432,6 +481,19 @@ def generate(jobpairs: Path, building: Path, limiter_file: Path,
         for name in ("watcher_log", "var_file", "solver_log"):
             values[name] = '"${' + name.upper() + '}"'
         task["limiter_command"] = render(limiter, values)
+        if task.get('certifier'):
+            certifier = task['certifier']
+            certifier_values = {**values, 'wc_limit': str(certifier['wc_limit']), 'cpu_limit': str(certifier['cpu_limit']),
+                                'mem_limit': str(math.ceil(certifier['mem_limit'] / 10**6)),
+                                'mem_limit_mib': str(math.ceil(certifier['mem_limit'] / 2**20))}
+            certifier_command = cluster_command(certifier['command'])
+            certifier_paths = [Path(word) for word in shlex.split(certifier_command)
+                               if word.startswith('/') and (Path(word) in problems or any(Path(word).is_relative_to(root) for root in packaged_roots))]
+            task['remote_certifier_command'] = render(relocate(certifier_command, certifier_paths), certifier_values)
+            # The certifier runs under the same limiter as the solver, with its own limits and logs.
+            task['certifier_limiter_command'] = render(limiter, {**certifier_values, 'solver_command': '/bin/bash "$CALL_DIR/certify.sh"',
+                                                                 'watcher_log': '"${CERTIFIER_WATCHER_LOG}"', 'var_file': '"${CERTIFIER_VAR_FILE}"',
+                                                                 'solver_log': '"${CERTIFIER_COMBINED_LOG}"'})
     batches: list[list[dict]] = []
     # Keep each allocation's core count and sharing policy homogeneous. Pairs
     # still run sequentially; compatible requests fill batches even when input
@@ -535,9 +597,16 @@ def generate(jobpairs: Path, building: Path, limiter_file: Path,
                         f"  chmod u+x -- {limiter_exec} || {{ printf '%s\\n' {chmod_error} >&2; exit 126; }}\n"
                         "fi\n"
                         f"[[ -x {limiter_exec} ]] || {{ printf '%s\\n' {not_exec_error} >&2; exit 126; }}\n"
-                        + task["limiter_command"] + "\n"
                     )
-                    emit("limiter.sh", limiter_script)
+                    emit("limiter.sh", limiter_script + task["limiter_command"] + "\n")
+                    if task.get('certifier'):
+                        # The certifier's own exit status decides the verdict: limiters such as runsolver
+                        # exit with 0 whatever their child did. Without the file (e.g. the folder is missing,
+                        # or the limiter stopped the certifier), the certificate counts as unchecked.
+                        emit('certify.sh', '#!/usr/bin/env bash\ncd -- ' + remote_path(Path(task['certifier']['directory'])) + ' || exit 126\n'
+                             '( ' + task['remote_certifier_command'] + ' ) > "$CERTIFIER_LOG" 2> "$CERTIFIER_STDERR_LOG"\n'
+                             'status=$?\nprintf \'%s\\n\' "$status" > "$CERTIFIER_STATUS_FILE"\nexit "$status"\n')
+                        emit('certifier_limiter.sh', limiter_script + task['certifier_limiter_command'] + '\n')
                     default_tptp = shared_axioms or (tptp_collection_root(task['problem']) if task['remote_problem'] else None) or TPTP_DEFAULT_ROOT
                     config = "".join(key.upper() + "=" + shlex.quote(str(value)) + "\n" for key, value in {
                         "task_id": task["task_id"], "task_key": task["task_key"], "batch_id": task["batch_id"],
@@ -545,6 +614,9 @@ def generate(jobpairs: Path, building: Path, limiter_file: Path,
                         "cpus": task["cpus"], "wc_limit": task["wc_limit"],
                         "cpu_limit": task["cpu_limit"], "mem_limit_mib": math.ceil(task["mem_limit"] / 2**20),
                         "postprocessor_mode": task["postprocessor_mode"], "postprocessor_timeout": task["postprocessor_timeout"],
+                        "certifier": int(bool(task.get('certifier'))),
+                        "certifier_wc_limit": task.get('certifier', {}).get('wc_limit', 0),
+                        "certifier_required": int(bool(task.get('certifier', {}).get('required'))),
                         "get_computer_info": int(get_computer_info),
                         "computer_info_timestamp": int(computer_info_timestamp),
                             "solver_root_rel": task['solver_root'].lstrip("/"),
@@ -557,11 +629,13 @@ def generate(jobpairs: Path, building: Path, limiter_file: Path,
             config = shell_array("TASK_IDS", [t["task_id"] for t in batch])
             for name, key in (("TASK_CORES", "cores"), ("TASK_CPUS", "cpus"), ("TASK_WALL", "wc_limit")):
                 config += shell_array(name, [t[key] for t in batch])
-            config += shell_array("TASK_MEMORY", [math.ceil(t['mem_limit'] / 2**20) for t in batch])
+            config += shell_array("TASK_MEMORY", [math.ceil(pair_memory(t) / 2**20) for t in batch])
             config += f"BATCH_ID={i}\nEXCLUSIVE_CPU={int(any(t['exclusive_cpu'] for t in batch))}\nEXCLUSIVE_NODE={int(any(t['exclusive_node'] for t in batch))}\n"
-            memory = 0 if any(t["mem_limit"] == 0 for t in batch) else len(batch) * (max(math.ceil(t["mem_limit"] / 2**20) for t in batch) + 128)
+            memory = 0 if any(pair_memory(t) == 0 for t in batch) else len(batch) * (max(math.ceil(pair_memory(t) / 2**20) for t in batch) + 128)
             config += f"MEMORY_MIB={memory}\n"
-            wall = 604800 if any(t["wc_limit"] == 0 for t in batch) else 60 + sum(t["wc_limit"] + (80 if get_computer_info else 30) + (t["postprocessor_timeout"]+5 if t["postprocessor_mode"]!="none" else 0) for t in batch)
+            wall = 604800 if any(t["wc_limit"] == 0 or t.get('certifier', {}).get('wc_limit') == 0 for t in batch) else 60 + sum(
+                t["wc_limit"] + (80 if get_computer_info else 30) + (t["postprocessor_timeout"]+5 if t["postprocessor_mode"]!="none" else 0)
+                + (t['certifier']['wc_limit'] + 30 if t.get('certifier') else 0) for t in batch)
             config += f"WALL_SECONDS={wall}\n"
             config += shell_array("TASK_THREADS_PER_CORE", [t["threads_per_core"] for t in batch])
             config += f"MAX_CORES={max(t['cores'] for t in batch)}\nMAX_CPUS={max(t['cpus'] for t in batch)}\n"
@@ -672,7 +746,8 @@ def generate(jobpairs: Path, building: Path, limiter_file: Path,
             progress('phase', 'Collecting resource paths for packaging', 0, 0)
         entries = sorted(set(roots + [source for source in axioms if not str(source).startswith('tptp:')] + [Path(t['solver_root']) for t in tasks] +
                              [Path(t['problem']) for t in tasks if not t['remote_problem']] +
-                             [Path(t['postprocessor_directory']) for t in tasks if t['postprocessor_mode']=='custom']))
+                             [Path(t['postprocessor_directory']) for t in tasks if t['postprocessor_mode']=='custom'] +
+                             [Path(t['certifier']['directory']) for t in tasks if t.get('certifier')]))
         entry_set = set(entries)
         selected = []
         for index, path in enumerate(entries, 1):

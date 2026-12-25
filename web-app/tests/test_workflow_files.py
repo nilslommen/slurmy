@@ -25,6 +25,21 @@ class WorkflowFileTests(unittest.TestCase):
         workflow_files.replace(self.directory,'solvers.csv',workflows.csv_text(rows,tuple(rows[0])))
         self.assertEqual(json.loads((self.directory/'workflow.json').read_text())['configurations'][0]['cpu_limit'],'8')
 
+    def test_certifier_persists_across_json_and_csv(self):
+        checker=self.root/'checker';checker.mkdir();(checker/'check.sh').write_text('exit 0\n')
+        definition=json.loads((self.directory/'workflow.json').read_text())
+        definition['configurations'][0].update(certifier_directory=str(checker),certifier_command='sh check.sh {{certificate}}',
+                                               certifier_wc_limit='300',certifier_required='true')
+        workflow_files.replace(self.directory,'workflow.json',json.dumps(definition))
+        self.assertEqual(self.rows('solvers.csv')[0]['certifier_command'],'sh check.sh {{certificate}}')
+        pair=self.rows('solver-problem-pairs.csv')[0]
+        self.assertEqual((pair['certifier_directory'],pair['certifier_wc_limit'],pair['certifier_required']),(str(checker),'300','true'))
+        self.assertEqual(workflows.decisions(self.directory)['configurations'][0]['certifier_wc_limit'],'300')
+        # Without a postprocessor there is no Success, so the certifier would never run.
+        definition['configurations'][0].update(postprocessor_override=True,postprocessor_mode='none')
+        with self.assertRaisesRegex(ValueError,'has a certifier but no postprocessor'):
+            workflow_files.replace(self.directory,'workflow.json',json.dumps(definition))
+
     def test_imported_name_file_list_survives_save_and_reopen(self):
         data=workflows.decisions(self.directory)
         files=[dict(name='Selected problems.txt',content=self.problem.name)]

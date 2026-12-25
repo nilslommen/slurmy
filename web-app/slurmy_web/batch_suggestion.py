@@ -140,12 +140,16 @@ def suggest(data):
     overhead = 80 if data.get('get_computer_info', True) else 30
     policy = wall_time_policy(host, partition, account)
     wall_limit = policy['limit_seconds']
-    unknown = any(limit == 0 for limit in wall_limits)
+    # A certifier runs after the solver with its own WC limit (the solver's when empty), plus 30 seconds.
+    certifier_limits = [int(str(config.get('certifier_wc_limit') or '').strip() or wall) if str(config.get('certifier_command') or '').strip() else None
+                        for config, wall in zip(configurations, wall_limits)]
+    certifier_budgets = [0 if limit is None else limit + 30 for limit in certifier_limits]
+    unknown = any(limit == 0 for limit in wall_limits + certifier_limits)
     max_wall = max(wall_limits)
     postprocessing = [workflows.postprocessor_settings(config, check_paths=False) for config in configurations]
     post_budgets = [0 if config['postprocessor_mode'] == 'none' else config['postprocessor_timeout'] + 5 for config in postprocessing]
     max_post = max(post_budgets)
-    max_pair_budget = max(wall + overhead + post for wall, post in zip(wall_limits, post_budgets))
+    max_pair_budget = max(wall + overhead + post + certifier for wall, post, certifier in zip(wall_limits, post_budgets, certifier_budgets))
     time_capacity = None if unknown or wall_limit is None else (wall_limit-60)//max_pair_budget
     selected = min(target, max(1,time_capacity)) if time_capacity is not None else target
     suggestion = submission_fit(configurations, group_counts, selected, *options, account_submit_limit=submit_limit)
@@ -158,6 +162,7 @@ def suggest(data):
     result.update(wall_limit_seconds=wall_limit, wall_limit_label=label, wall_time_policy=policy, batch_startup_seconds=60,
                   pair_overhead_seconds=overhead, max_pair_wall_seconds=max_wall,
                   max_postprocessor_seconds=max_post, configuration_postprocessor_seconds=post_budgets,
+                  configuration_certifier_seconds=certifier_budgets,
                   configuration_wall_seconds=wall_limits,
                   max_pair_budget_seconds=max_pair_budget,
                   wall_time_unknown=unknown, wall_time_capacity=time_capacity,

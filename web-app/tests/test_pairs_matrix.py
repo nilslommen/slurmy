@@ -66,7 +66,7 @@ class PairsMatrixTests(unittest.TestCase):
         self.assertEqual(matrix['cells'][('/T/A.p', 'V')]['code'], 'STP')
 
 
-    def client(self, display=None):
+    def client(self, display=None, data=None):
         from slurmy_web import app as app_module
         from slurmy_web.monitor import ClusterSnapshot, JobSnapshot, TaskDefinition, ResultRecord
         job = JobSnapshot('example', '/jobs/example', time.time(), metadata={'task_count': 4, 'batch_size': 4, 'batch_count': 1})
@@ -76,6 +76,7 @@ class PairsMatrixTests(unittest.TestCase):
         job.results[1] = ResultRecord(1, True, 'time-limit', wall_seconds=60, cpu_seconds=60)
         job.results[2] = ResultRecord(2, True, 'ok', wall_seconds=1.5, cpu_seconds=1.25, szs_status='GaveUp')
         if display is not None: job.results[0].postprocess_data = {'display': display}
+        if data is not None: job.results[0].postprocess_data = data
         snapshot = ClusterSnapshot('testcluster', '/home/test', 'example', time.time(), [job])
         cache = Mock(); cache.get.return_value = snapshot; cache.peek.return_value = snapshot
         cache.status.return_value = dict(stale=False, updated=snapshot.fetched_epoch)
@@ -286,6 +287,22 @@ class PairsMatrixTests(unittest.TestCase):
         rows = list(csv.reader(io.StringIO(client.get('/api/jobs/example/matrix.csv?host=testcluster&solver=V').get_data(as_text=True))))
         self.assertEqual(rows[0], ['Problem', 'Path', 'V status', 'V CPU (s)', 'V WC (s)'])
 
+
+    def test_certified_row_counts_certificates_per_solver(self):
+        client = self.client()
+        self.assertFalse(client.get('/api/jobs/example/matrix?host=testcluster').get_json()['certifying'])
+        client = self.client(data={'display': 'YES, certified', 'certified': 'yes', 'certifier_cpu': '1.25', 'certifier_wall': 'x'})
+        data = client.get('/api/jobs/example/matrix?host=testcluster').get_json()
+        self.assertTrue(data['certifying'])
+        self.assertEqual([(counts['certified'], counts['non_certified'], counts['unchecked']) for counts in data['summary']], [(1, 0, 0), (0, 0, 0)])
+        cell = data['rows'][0]['cells'][0]
+        self.assertEqual((cell['certified'], cell['certifier_cpu']), ('yes', 1.25)); self.assertNotIn('certifier_wall', cell)
+        # With statuses selected, only pairs with a selected status count, as in the Summary row.
+        selected = client.get('/api/jobs/example/matrix?host=testcluster&outcome=GaveUp&origin=solver').get_json()
+        self.assertEqual(selected['summary'][0]['certified'], 0)
+        rows = list(csv.reader(io.StringIO(client.get('/api/jobs/example/matrix.csv?host=testcluster').get_data(as_text=True))))
+        self.assertEqual(rows[3][:3], ['Certified', 'Certified/non-certified/unchecked certificates', '1/0/0'])
+        self.assertIn('Show full paths', client.get('/jobs/example?host=testcluster').text)
 
     def test_search_finds_problems_by_name_or_path(self):
         client = self.client()

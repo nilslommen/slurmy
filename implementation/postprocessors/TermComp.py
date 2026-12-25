@@ -44,6 +44,11 @@ status, thus Slurmy reports the limit or what else it knows from running the
 solver; it is kept as ``SZS data certified=unchecked``. If the solver gave no
 answer at all, nothing is reported and Slurmy uses what it knows from running
 the solver.
+
+This is for a solver that checks its certificate itself. A solver can instead
+write its certificate to ``{{certificate}}`` for a separate Certifier (see the
+implementation README), which then decides; leave out ``--require-certificate``
+in that case, as the solver's output has no certificate lines.
 """
 import argparse
 import re

@@ -198,8 +198,9 @@ workflow's page, which asks before leaving unsaved changes); **Continue →** an
 still needs setup.
 
 **2 · Solvers.** **Workflow Defaults** holds the starting values for every
-solver: the solver-problem pair resources and the result postprocessor. Then add
-solvers with **＋ Add solver**, or **Copy solver from existing workflow**. **Sort
+solver: the solver-problem pair resources, the certifier and the result
+postprocessor. Then add solvers with **＋ Add solver**, or **Copy solver from
+existing workflow**. **Sort
 solvers** lists them in the order added or alphabetically; it changes only the
 list, and they are always saved and run in the order added. Each solver has:
 - **Solver name**, which identifies its pairs and results.
@@ -210,7 +211,8 @@ list, and they are always saved and run in the order added. Each solver has:
   `./vampire --mode casc --cores {{cores}} --time_limit {{wc_limit}} {{problem}}`.
   The placeholders are `{{problem}}` (the problem file), `{{cpu_limit}}` and
   `{{wc_limit}}` (seconds), `{{mem_limit}}` (decimal MB) or `{{mem_limit_mib}}`
-  (MiB), and `{{cores}}`. Expand **Placeholders for This Invocation** for
+  (MiB), `{{cores}}`, and `{{certificate}}` (a file for the pair's certificate,
+  see **Certifier**). Expand **Placeholders for This Invocation** for
   details. Software already installed on the cluster is written with a `cluster:`
   prefix, e.g. `cluster:/home/me/bin/swipl`.
 - **Environment variables (optional)**, e.g. `THREADS={{cores}}`.
@@ -222,6 +224,32 @@ list, and they are always saved and run in the order added. Each solver has:
 - **Solver-Problem Pair Resources**: WC (wall-clock) limit, CPU limit (summed
   over cores), memory, physical cores and threads per core, and whether to
   dedicate whole CPU sockets or a whole node. A limit of 0 means no limit.
+- **Certifier (optional)**: a command that checks the certificate the solver
+  wrote to `{{certificate}}`, e.g. with Lean. It runs after the solver and its
+  postprocessor, only when the postprocessor reports a Success and the solver
+  stayed within its limits: there is nothing to certify otherwise. It runs from
+  the **Certifier folder**, under the resource limiter with its own WC, CPU and
+  memory limits (the solver's when left empty), which are not counted in the
+  solver's CPU/WC time. Exit status 0 means the certificate holds; 126, 127
+  (the certifier could not be run) and 128 or more (it was killed) mean it could
+  not be checked; any other means it was rejected. If the solver wrote no
+  certificate, the certifier does not run. A certifier therefore needs a
+  postprocessor: with postprocessing set to None there is no Success, so the
+  editor and saving the workflow ask for one. New solvers start with the
+  certifier of **Workflow Defaults**, and **Reset to workflow certifier** sets it
+  again; each solver keeps its own copy, so changing the default changes no
+  existing solver. For example, with KoAT writing its
+  certificate with an option, the solver's invocation ends in
+  `--certificate {{certificate}}` and the certifier's is
+  `cluster:apptainer exec /home/me/koat3.sif lean-check {{certificate}}`. The
+  result follows the status in the Solver-Problem Pairs Table: `certified`,
+  `non-certified`, `no certificate`, or `certifier timeout` when the certifier
+  hit a limit. With **Require a certificate?** set to Yes, a Success whose
+  certificate was rejected or missing becomes an Error (`ERR`), and one whose
+  certificate could not be checked becomes Unknown (`UNK`); the solver's own
+  status is kept as `claimed_status` under **Result details**. Without a certifier,
+  `TermComp.py --require-certificate` still checks the output of a solver that
+  certifies by itself.
 - **Postprocessing**: how each pair's output is turned into a result status.
   The default **SZS postprocessor** reads `SZS status` lines from the solver's
   output, so solvers that print them (as TPTP solvers do) need nothing else. The
@@ -359,12 +387,15 @@ A job's page updates while the job runs.
   **Download as CSV**. **Show full paths** shows each problem's path from its git
   clone (e.g. `ITS/…/01.ari`), or else from the folder the problems share,
   instead of its file name. Unfinished pairs show as `INP` with their queued, pending or
-  running state.
+  running state. When certificates are checked, a **Certified** row gives each
+  solver's certified/non-certified/unchecked certificates, and hovering over an
+  entry shows the certifier's CPU/WC time.
 - **Solver-Problem Pairs** lists every pair with its status, node, CPU and WC
   time, memory and output. Hover over a status for details.
 - **Solver-Problem Pair Output** shows a pair's output streams: the solver's
   stdout and stderr, the postprocessor's output, the limiter's output and
-  measurements, and Slurmy's diagnostics.
+  measurements, the certifier's output and measurements (when it ran), and
+  Slurmy's diagnostics.
 - **Batches** shows the job's batches and the pairs in each.
 
 Select a problem's name to see its text and the results of all solvers on it.

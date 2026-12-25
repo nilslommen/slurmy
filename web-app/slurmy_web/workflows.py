@@ -125,6 +125,10 @@ def imported_rows(filename, configurations=False, check_paths=True):
             raise ValueError('Malformed CSV row.')
         row['solver_directory'] = str(existing(row.get('solver_directory'), 'directory', filename.parent)
                                       if check_paths else path_at(row.get('solver_directory', ''), filename.parent))
+        # A certifier's folder is relative to the CSV's folder too, as in slurmy-pairs.py.
+        if row.get('certifier_directory'):
+            row['certifier_directory'] = str(existing(row['certifier_directory'], 'directory', filename.parent)
+                                             if check_paths else path_at(row['certifier_directory'], filename.parent))
         explicit_postprocessor=any(row.get(key) not in (None,'') for key in POSTPROCESSOR_DEFAULTS)
         row.update(postprocessor_settings(row, filename.parent, check_paths))
         row['postprocessor_override'] = explicit_postprocessor
@@ -302,6 +306,11 @@ def validate_solver_command(command, directory, build_on_cluster=False, host='lo
     return dict(path=str(path), message='Found executable: '+str(path))
 
 
+# A solver's certifier, as in solvers.csv; also the workflow's certifier defaults in the editor.
+CERTIFIER_FIELDS = ('certifier_directory', 'certifier_command', 'certifier_wc_limit', 'certifier_cpu_limit',
+                    'certifier_mem_limit', 'certifier_required')
+
+
 POSTPROCESSOR_DEFAULTS = dict(postprocessor_mode='default', postprocessor_directory='',
                               postprocessor_command='', postprocessor_timeout=30)
 
@@ -360,7 +369,7 @@ def effective_postprocessor(row, data, base=None, check_paths=False):
 def validate_postprocessor_command(command, directory, allowed_roots=(), allow_external=False):
     """Inspect executable and interpreter script paths without running them."""
     from slurmy import render
-    render(command or '', {key:'value' for key in ('stdout','stderr','solver','problem','cpu_limit','wc_limit','cores','cpus','mem_limit','mem_limit_mib')})
+    render(command or '', {key:'value' for key in ('stdout','stderr','solver','problem','cpu_limit','wc_limit','cores','cpus','mem_limit','mem_limit_mib','certificate')})
     result = validate_solver_command(command, directory)
     root = Path(directory).resolve()
     if not isinstance(allowed_roots, (list, tuple)):
@@ -431,6 +440,10 @@ def specification(data, destination_override=None, progress=None):
     def validate_post(row):
         if row['postprocessor_mode'] == 'custom':
             validate_postprocessor_command(row['postprocessor_command'], row['postprocessor_directory'], allowed_roots=post_roots)
+        # The certifier runs only for a Success, which only a postprocessor reports.
+        if row['postprocessor_mode'] == 'none' and str(row.get('certifier_command') or '').strip():
+            raise ValueError(f"{row.get('solver_name') or 'A solver'} has a certifier but no postprocessor; the certifier runs only "
+                             'when the postprocessor reports a Success, so choose a postprocessor or remove the certifier.')
     validate_post({'postprocessor_' + key: value for key, value in data['postprocessor'].items()})
     data['resources'] = [{**entry, 'role': 'solver' if entry.get('role') == 'prover' else entry.get('role')}
                          for entry in data.get('resources', [])]
@@ -477,6 +490,11 @@ def specification(data, destination_override=None, progress=None):
                 if any(ord(char) < 32 or ord(char) == 127 for char in solver_name) or len(solver_name) > 80:
                     raise ValueError('Solver configuration names must be at most 80 characters and contain no control characters.')
                 row['solver_name'] = solver_name
+                # A certifier needs both its folder and its invocation (see slurmy.read_certifier).
+                if str(row.get('certifier_directory') or '').strip() or str(row.get('certifier_command') or '').strip():
+                    row['certifier_directory'] = str(existing(row.get('certifier_directory'), 'directory'))
+                    if not str(row.get('certifier_command') or '').strip():
+                        raise ValueError(f'Enter the certifier invocation for {solver_name}.')
             names = [row['solver_name'].casefold() for row in configs]
             if len(names) != len(set(names)):
                 raise ValueError('Give each solver configuration a distinct name.')
@@ -1067,6 +1085,9 @@ def decisions(directory, check_paths=True):
         if len(values) == 1 and all(row.get(field) not in (None, '') for row in configs):
             shared[field] = values.pop()
     pair_resources = dict(shared, cpu_auto=False) if configs and shared else None
+    # Likewise, the default certifier is the one all solvers share, if they have one.
+    certifiers = {tuple(str(row.get(field) or '') for field in CERTIFIER_FIELDS) for row in configs}
+    certifier_defaults = dict(zip(CERTIFIER_FIELDS, certifiers.pop())) if len(certifiers) == 1 and configs and configs[0].get('certifier_command') else None
     return resource_roles(dict(name=directory.name, host=setting('SLURMY_HOST', __import__('site_config').ssh_host()),
                 reservation=setting('SLURMY_RESERVATION', ''), account=setting('SLURMY_ACCOUNT', ''),
                 partition=setting('SLURMY_PARTITION', __import__('site_config').get('partition')), batch_size=setting('BATCH_SIZE', '1'),
@@ -1076,7 +1097,8 @@ def decisions(directory, check_paths=True):
                 mode=mode, jobpairs=jobpairs, configurations_file='', configurations=configs,
                 globs=globs, problem_selections=[problem_selection.entry_text(entry) for entry in json.loads((directory/'problem-selection.json').read_text())] if (directory/'problem-selection.json').is_file() else [], axiom_globs=axiom_globs, axiom_mode='custom' if axiom_globs else 'cluster', building_mode='create', building_file='', resources=resources,
                 limiter_mode='inline', limiter_file='', limiter=limiter,
-                **({'pair_resources': pair_resources} if pair_resources else {})))
+                **({'pair_resources': pair_resources} if pair_resources else {}),
+                **({'certifier_defaults': certifier_defaults} if certifier_defaults else {})))
 
 
 def copyable_solver_configurations(directory):

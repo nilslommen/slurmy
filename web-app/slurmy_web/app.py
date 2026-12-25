@@ -185,6 +185,16 @@ def add_success_times(totals, cpu, wall):
         totals[2] += wall; totals[3] += 1
 
 
+# certified=VALUE in postprocessing data: from a certifier (postprocessing.apply_certifier) or TermComp.py.
+CERTIFIED_VALUES = {'yes': 'certified', 'no': 'non_certified', 'unchecked': 'unchecked'}
+
+
+def certified_counts(cells):
+    """How many of CELLS have a certified, non-certified and unchecked certificate."""
+    counts = Counter(cell.get('certified') for cell in cells)
+    return {name: counts[value] for value, name in CERTIFIED_VALUES.items()}
+
+
 def average_success_times(totals):
     """Average CPU and WC seconds over successful pairs (None when there are none)."""
     cpu_sum, cpu_count, wall_sum, wall_count = totals or (0.0, 0, 0.0, 0)
@@ -256,12 +266,30 @@ def pair_matrix(job):
         display = result.postprocess_data.get('display')
         if isinstance(display, str) and display.strip():
             cells[key]['display'] = display.strip()[:60]
+        # The certificate's verdict, with the certifier's own CPU and WC time.
+        certified = result.postprocess_data.get('certified')
+        if certified in CERTIFIED_VALUES:
+            cells[key]['certified'] = certified
+            for name in ('cpu', 'wall'):
+                try:
+                    value = float(result.postprocess_data.get('certifier_' + name, ''))
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(value):
+                    cells[key]['certifier_' + name] = value
     ordered_solvers = sorted(solvers, key=lambda name: (-success[name], name.casefold()))
     problems = sorted(problems, key=problems.get)
-    return dict(problems=problems, paths=shown_paths(job, problems), solvers=ordered_solvers,
-                success=[success[name] for name in ordered_solvers], cells=cells,
+    # The Certified row is shown only when some pair has a certificate verdict.
+    certifying = any('certified' in cell for cell in cells.values())
+    by_solver = defaultdict(list)
+    for (_, name), cell in cells.items():
+        by_solver[name].append(cell)
+    # _by_solver is reused by filtered_summary.
+    return dict(problems=problems, paths=shown_paths(job, problems), solvers=ordered_solvers, _by_solver=dict(by_solver),
+                success=[success[name] for name in ordered_solvers], cells=cells, certifying=certifying,
                 summary=[dict(success=success[name], no_success=no_success[name], problems=solver_problems[name],
-                              **average_success_times(success_times.get(name))) for name in ordered_solvers])
+                              **average_success_times(success_times.get(name)),
+                              **(certified_counts(by_solver[name]) if certifying else {})) for name in ordered_solvers])
 
 
 def selected_outcomes():
@@ -323,11 +351,6 @@ def filtered_summary(matrix, selected, solvers=None):
     if not selected:
         return [base[solver] for solver in solvers]
     wanted = wanted_outcomes(selected)
-    if '_by_solver' not in matrix:
-        grouped = {}
-        for (path, name), cell in matrix['cells'].items():
-            grouped.setdefault(name, []).append(cell)
-        matrix['_by_solver'] = grouped
     summary = []
     for solver in solvers:
         counts = base[solver]
@@ -338,7 +361,8 @@ def filtered_summary(matrix, selected, solvers=None):
                 add_success_times(totals, cell['cpu'], cell['wall'])
         summary.append(dict(success=sum(cell['success'] for cell in chosen),
                             no_success=sum(cell['finished'] and not cell['success'] for cell in chosen),
-                            problems=counts['problems'], **average_success_times(totals)))
+                            problems=counts['problems'], **average_success_times(totals),
+                            **(certified_counts(chosen) if matrix.get('certifying') else {})))
     return summary
 
 
@@ -353,11 +377,23 @@ def shown_paths(job, problems):
     metadata = getattr(job, 'metadata', None) or {}
     roots = sorted({record['folder'].rstrip('/') + '/' for record in metadata.get('git_versions') or []
                     if record.get('kind') == 'problems' and record.get('folder')}, key=len, reverse=True)
-    shown, rest = {}, []
+    shown, rest, folders = {}, [], {}
+    def resolved(path):
+        # The clone folders are resolved (e.g. /tmp is /private/tmp on macOS), so the problems are
+        # too; each folder once, as a job's problems share few of them.
+        if not str(path).startswith('/'):
+            return str(path)
+        folder, _, name = str(path).rpartition('/')
+        if folder not in folders:
+            folders[folder] = os.path.realpath(folder or '/')
+        return folders[folder].rstrip('/') + '/' + name
     for path in problems:
-        root = next((root for root in roots if str(path).startswith(root)), None)
-        if root:
-            shown[path] = str(path)[len(root):]
+        # The path as given first; resolved only when that is not in a clone.
+        for actual in (str(path), resolved(path)) if roots else ():
+            root = next((root for root in roots if actual.startswith(root)), None)
+            if root:
+                shown[path] = actual[len(root):]
+                break
         else:
             rest.append(path)
     try:
@@ -464,7 +500,7 @@ def unfinished_call(job, task_id, progress, batch_records=None):
         return 'stopped', 'After resume', 'This job was stopped. Resume it to run this unfinished solver-problem pair.', ''
     if job.metadata.get('backend')=='local':
         if job.controller_state=='active':
-            return ('running','Now','Running on this computer.','') if progress and progress.state in {'running','postprocessing'} else ('queued','Yes','Waiting for local CPU and memory capacity, or for the preceding pair in its batch.','')
+            return ('running','Now','Running on this computer.','') if progress and progress.state in {'running','certifying','postprocessing'} else ('queued','Yes','Waiting for local CPU and memory capacity, or for the preceding pair in its batch.','')
         return 'not running','After resume','Resume this local job to retry unfinished solver-problem pairs.',''
     batch_id = job.task_batches.get(task_id)
     if batch_id is None and progress:
@@ -484,6 +520,8 @@ def unfinished_call(job, task_id, progress, batch_records=None):
         if code in {'RUNNING', 'COMPLETING'}:
             if progress and progress.state == 'postprocessing':
                 return 'postprocessing', 'Postprocessing', 'The solver finished; its postprocessor is reading stdout and stderr before the result is published.', log
+            if progress and progress.state == 'certifying':
+                return 'certifying', 'Certifying', 'The solver finished with a Success; its certifier is checking the certificate.', log
             if progress and progress.state == 'running':
                 return 'running', 'Running', f'Solver-problem pair started in SLURM batch {batch_id}; no result saved yet.', log
             return 'batch starting', 'Yes', f'SLURM batch {batch_id} is {code.lower()}, but this solver-problem pair has not recorded a start yet.{suffix}', log
@@ -1398,7 +1436,7 @@ def create_app():
         rows = [dict(problem=path, name=problem_name(path), path=matrix['paths'][path],
                      cells=[matrix['cells'].get((path, solver)) for solver in solvers]) for path in page]
         return jsonify(solvers=solvers, success=[counts['success'] for counts in summary], summary=summary, rows=rows,
-                       all_solvers=len(matrix['solvers']),
+                       all_solvers=len(matrix['solvers']), certifying=matrix['certifying'],
                        total_problems=len(problems), all_problems=all_problems, page=page_number, per_page=per_page, order=order)
 
     # Downloads go to TOP/TYPE/JOB: TOP is the job's top-level download folder (job-results
@@ -1736,6 +1774,11 @@ def create_app():
         for counts in summary:
             times_row += ['', *padding, number(counts.get('success_cpu')), number(counts.get('success_wall'))]
         writer.writerow(times_row)
+        if matrix['certifying']:
+            certified_row = ['Certified', 'Certified/non-certified/unchecked certificates']
+            for counts in summary:
+                certified_row += [f"{counts['certified']}/{counts['non_certified']}/{counts['unchecked']}", *padding, '', '']
+            writer.writerow(certified_row)
         for path in problems:
             row = [problem_name(path), path]
             for solver in solvers:

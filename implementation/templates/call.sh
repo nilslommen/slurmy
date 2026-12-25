@@ -27,6 +27,8 @@ export WATCHER_LOG="$work/$stem.watcher.log"
 export VAR_FILE="$work/$stem.var"
 export CONTROLLER_LOG="$work/$stem.controller.log"
 export TIMING_LOG="$work/time"
+# The solver writes its certificate here ({{certificate}}), for the certifier to check.
+export CERTIFICATE_FILE="$work/$stem.certificate"
 progress="$JOB_DIR/progress/task_$TASK_ID.csv"
 batch_progress=$(printf '%s/progress/batch_%06d.csv' "$JOB_DIR" "$BATCH_ID")
 started=$(date +%s)
@@ -137,6 +139,18 @@ fi
 postprocess_data='{}'; postprocess_return_code=; postprocess_error=; postprocess_status=
 szs_status=; szs_output=; szs_kind=
 solver_interrupted=$interrupted
+# Reads the postprocessor's report into the result fields; arguments add the certifier's verdict.
+read_postprocessing() {
+    if python3 "$JOB_DIR/postprocessing.py" "$POSTPROCESSOR_LOG" "$@" > "$work/postprocess.fields" 2>> "$POSTPROCESSOR_STDERR_LOG"; then
+        mapfile -t post_fields < "$work/postprocess.fields"
+        postprocess_data=${post_fields[0]:-\{\}}
+        szs_status=${post_fields[1]:-}; szs_output=${post_fields[2]:-}; szs_kind=${post_fields[3]:-}
+        postprocess_status=${post_fields[4]:-}
+        printf '%s\n' "$postprocess_data" > "$work/$stem.postprocess.json"
+    else
+        postprocess_error="${postprocess_error:+$postprocess_error }Could not parse postprocessor data. See postprocessor stderr."
+    fi
+}
 if (( ! interrupted )) && [[ ${POSTPROCESSOR_MODE:-default} != none ]]; then
     export POSTPROCESSOR_LOG="$work/$stem.postprocessor.log"
     export POSTPROCESSOR_STDERR_LOG="$work/$stem.postprocessor-stderr.log"
@@ -168,14 +182,74 @@ if (( ! interrupted )) && [[ ${POSTPROCESSOR_MODE:-default} != none ]]; then
         postprocess_error="Postprocessor exited with status $postprocess_return_code. See postprocessor stderr."
     fi
     active=
-    if python3 "$JOB_DIR/postprocessing.py" "$POSTPROCESSOR_LOG" > "$work/postprocess.fields" 2>> "$POSTPROCESSOR_STDERR_LOG"; then
-        mapfile -t post_fields < "$work/postprocess.fields"
-        postprocess_data=${post_fields[0]:-\{\}}
-        szs_status=${post_fields[1]:-}; szs_output=${post_fields[2]:-}; szs_kind=${post_fields[3]:-}
-        postprocess_status=${post_fields[4]:-}
-        printf '%s\n' "$postprocess_data" > "$work/$stem.postprocess.json"
+    read_postprocessing
+fi
+# The certifier checks the certificate the solver wrote to {{certificate}}, only when the
+# postprocessor reports a Success and the solver stayed within its limits. It runs under
+# the limiter with its own limits; its verdict and measurements are added to the
+# postprocessing data. A stop during the check leaves the pair unfinished.
+if (( ! interrupted )) && [[ ${CERTIFIER:-0} == 1 && "$timed_out" != true && "$memory_out" != true ]] && (( code < 128 )) &&
+        python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import szs; sys.exit(szs.ontology(sys.argv[2]) != "Success")' "$JOB_DIR" "$szs_status"; then
+    certifier_result=no-certificate; c_status=; c_cpu=; c_wall=; c_memory=
+    if [[ -s "$CERTIFICATE_FILE" || -d "$CERTIFICATE_FILE" ]]; then
+        export CERTIFIER_LOG="$work/$stem.certifier.log"
+        export CERTIFIER_STDERR_LOG="$work/$stem.certifier-stderr.log"
+        export CERTIFIER_COMBINED_LOG="$work/$stem.certifier-combined.log"
+        export CERTIFIER_WATCHER_LOG="$work/$stem.certifier-watcher.log"
+        export CERTIFIER_VAR_FILE="$work/$stem.certifier.var"
+        export CERTIFIER_STATUS_FILE="$work/$stem.certifier-status"
+        publish_progress certifying
+        c_watchdog=0
+        (( CERTIFIER_WC_LIMIT == 0 )) || c_watchdog=$((CERTIFIER_WC_LIMIT + 25))
+        setsid timeout --signal=TERM --kill-after=5 "$c_watchdog" \
+            bash "$JOB_DIR/timed_call.sh" certifier_limiter.sh "$work/certifier-time" > "$work/$stem.certifier-limiter-stdout.log" 2>> "$CONTROLLER_LOG" &
+        active=$!
+        if (( interrupted )); then kill -TERM -- "-$active" 2>/dev/null || true; fi
+        limiter_status=0
+        wait "$active" || limiter_status=$?
+        if (( interrupted )); then
+            kill -KILL -- "-$active" 2>/dev/null || true
+            wait "$active" 2>/dev/null || true
+        fi
+        active=
+        c_timeout=false; c_memout=false
+        if [[ -f "$work/certifier-time" ]]; then
+            c_timing=$(tail -n 1 "$work/certifier-time")
+            if [[ "$c_timing" =~ ^[0-9] ]]; then
+                read -r c_wall c_user c_system _ <<< "$c_timing"
+                c_cpu=$(awk -v u="$c_user" -v s="$c_system" 'BEGIN {print u+s}')
+            fi
+        fi
+        if [[ -f "$CERTIFIER_VAR_FILE" ]]; then
+            c_timeout=$(awk -F= '$1=="TIMEOUT" {print $2}' "$CERTIFIER_VAR_FILE")
+            c_memout=$(awk -F= '$1=="MEMOUT" {print $2}' "$CERTIFIER_VAR_FILE")
+            c_value=$(awk -F= '$1=="CPUTIME" {print $2}' "$CERTIFIER_VAR_FILE"); [[ -z "$c_value" ]] || c_cpu=$c_value
+            c_value=$(awk -F= '$1=="WCTIME" {print $2}' "$CERTIFIER_VAR_FILE"); [[ -z "$c_value" ]] || c_wall=$c_value
+        fi
+        if [[ -f "$CERTIFIER_WATCHER_LOG" ]]; then
+            c_memory=$(sed -n 's/^Max\. memory (cumulated for all children) (KiB):[[:space:]]*//p' "$CERTIFIER_WATCHER_LOG" | tail -n 1)
+            ! grep -Fq 'Maximum memory exceeded:' "$CERTIFIER_WATCHER_LOG" || c_memout=true
+        fi
+        [[ -s "$CERTIFIER_COMBINED_LOG" ]] || rm -f -- "$CERTIFIER_COMBINED_LOG"
+        # The certifier's own exit status (see certify.sh), not the limiter's: runsolver exits with 0 regardless.
+        [[ ! -f "$CERTIFIER_STATUS_FILE" ]] || c_status=$(tail -n 1 "$CERTIFIER_STATUS_FILE")
+        if (( interrupted )); then certifier_result=interrupted
+        elif [[ "$c_memout" == true ]]; then certifier_result=memory-out
+        elif [[ "$c_timeout" == true ]] || (( limiter_status == 124 || limiter_status == 137 )); then certifier_result=timeout
+        elif [[ ! "$c_status" =~ ^[0-9]+$ ]]; then certifier_result=error
+        elif (( c_status == 0 )); then certifier_result=certified
+        # 126 and 127: the certifier could not be run; 128+N: it was killed by signal N.
+        elif (( c_status == 126 || c_status == 127 || c_status >= 128 )); then certifier_result=error
+        else certifier_result=rejected
+        fi
+    fi
+    if [[ "$certifier_result" == interrupted ]]; then
+        solver_interrupted=1
     else
-        postprocess_error="${postprocess_error:+$postprocess_error }Could not parse postprocessor data. See postprocessor stderr."
+        certifier_args=(--certifier "$certifier_result" --certifier-return-code "$c_status"
+                        --certifier-cpu "$c_cpu" --certifier-wall "$c_wall" --certifier-memory-kib "$c_memory")
+        [[ ${CERTIFIER_REQUIRED:-0} != 1 ]] || certifier_args+=(--certificate-required)
+        read_postprocessing "${certifier_args[@]}"
     fi
 fi
 # Cancelling analysis must not erase an already finished prover result.

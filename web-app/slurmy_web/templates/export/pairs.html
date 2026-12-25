@@ -9,6 +9,7 @@
 #matrix thead th { position: sticky; top: 0; z-index: 2; background: var(--white); font-size: 11px; text-align: right; }
 #matrix thead th:first-child { text-align: left; }
 #matrix thead tr.summary th { top: 27px; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
+#matrix thead tr.certified th { top: 79px; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; border-bottom: 2px solid var(--line); }
 #matrix thead tr.times th { top: 53px; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; border-bottom: 2px solid var(--line); }
 #matrix tbody th { position: sticky; left: 0; z-index: 1; background: var(--white); text-align: left; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
 #matrix td { font-variant-numeric: tabular-nums; }
@@ -39,7 +40,7 @@
 <footer>A copy of the Solver-Problem Pairs Table saved from Slurmy. Pair outputs are not included: open the job in Slurmy, or use its downloaded archives.</footer>
 {% endblock %}
 {% block script %}
-const {problems, solvers, kinds, rows, outcomes} = DATA;
+const {problems, solvers, kinds, rows, outcomes, certifying} = DATA;
 // The page starts sorted as the workflow's results were last sorted in Slurmy.
 const view = DATA.view || {};
 const state = {problemOrder: view.matrixProblems === 'name' ? 'name' : 'workflow', solverOrder: view.matrixSolvers === 'name' ? 'name' : 'successes', page: 0, statuses: new Set(), solvers: new Set(), fullPaths: false};
@@ -50,14 +51,17 @@ const kindAt = (p, s) => { const cell = rows[p][s]; return cell ? kinds[cell[0]]
 // Per solver: Successes, NoSuccesses, problems and average success times, over the chosen statuses (all when none).
 function summaryFor(s) {
   let success = 0, noSuccess = 0, total = 0, cpu = 0, cpuCount = 0, wall = 0, wallCount = 0;
+  const certified = {yes: 0, no: 0, unchecked: 0};
   for (let p = 0; p < problems.length; p++) {
     const cell = rows[p][s]; if (!cell) continue; total++;
     const kind = kinds[cell[0]];
     if (state.statuses.size && !state.statuses.has(outcomeKey(kind.outcome))) continue;
+    // The certificate's verdict (cell[4]): yes, no or unchecked.
+    if (cell[4] in certified) certified[cell[4]]++;
     if (kind.success) { success++; if (cell[1] != null) { cpu += cell[1]; cpuCount++; } if (cell[2] != null) { wall += cell[2]; wallCount++; } }
     else if (kind.finished) noSuccess++;
   }
-  return {success, noSuccess, problems: total, cpu: cpuCount ? cpu / cpuCount : null, wall: wallCount ? wall / wallCount : null};
+  return {success, noSuccess, problems: total, cpu: cpuCount ? cpu / cpuCount : null, wall: wallCount ? wall / wallCount : null, certified};
 }
 let base = null;
 function solverOrder() {
@@ -103,15 +107,17 @@ function render() {
   const {columns, problemRows} = shown(), table = document.getElementById('matrix');
   const perPage = Math.max(1, Number(pageSize.value) || 100), pages = Math.max(1, Math.ceil(problemRows.length / perPage));
   state.page = Math.min(state.page, pages - 1);
-  const head = make('thead'), names = make('tr'), summaryRow = make('tr', undefined, 'summary'), timesRow = make('tr', undefined, 'times');
-  names.append(make('th', 'Problem')); summaryRow.append(make('th', 'Summary')); timesRow.append(make('th', 'Success CPU/WC'));
+  const head = make('thead'), names = make('tr'), summaryRow = make('tr', undefined, 'summary'), timesRow = make('tr', undefined, 'times'), certifiedRow = make('tr', undefined, 'certified');
+  names.append(make('th', 'Problem')); summaryRow.append(make('th', 'Summary')); timesRow.append(make('th', 'Success CPU/WC')); certifiedRow.append(make('th', 'Certified'));
   for (const s of columns) {
     const value = summaryFor(s);
     names.append(make('th', solvers[s]));
     const counts = make('th', `${value.success.toLocaleString()}/${value.noSuccess.toLocaleString()}/${value.problems.toLocaleString()}`); counts.title = `${solvers[s]}: ${value.success} Success, ${value.noSuccess} NoSuccess, ${value.problems} problems`; summaryRow.append(counts);
     timesRow.append(make('th', pairTimes(value.cpu, value.wall) || '—'));
+    const certified = make('th', `${value.certified.yes.toLocaleString()}/${value.certified.no.toLocaleString()}/${value.certified.unchecked.toLocaleString()}`); certified.title = `${solvers[s]}: ${value.certified.yes} certified, ${value.certified.no} non-certified, ${value.certified.unchecked} unchecked`; certifiedRow.append(certified);
   }
   head.append(names, summaryRow, timesRow);
+  if (certifying) head.append(certifiedRow);
   const body = make('tbody');
   for (const p of problemRows.slice(state.page * perPage, (state.page + 1) * perPage)) {
     const tr = make('tr'), name = make('th', state.fullPaths ? problems[p].shown : problems[p].name); name.title = problems[p].path; tr.append(name);
@@ -151,6 +157,7 @@ document.getElementById('download').addEventListener('click', () => {
   const summaries = columns.map(summaryFor);
   lines.push(['Summary', 'Successes/NoSuccesses/problems', ...summaries.flatMap(value => [`${value.success}/${value.noSuccess}/${value.problems}`, ...padding, '', ''])]);
   lines.push(['Success CPU/WC', 'Average CPU and WC seconds of successful pairs', ...summaries.flatMap(value => ['', ...padding, number(value.cpu), number(value.wall)])]);
+  if (certifying) lines.push(['Certified', 'Certified/non-certified/unchecked certificates', ...summaries.flatMap(value => [`${value.certified.yes}/${value.certified.no}/${value.certified.unchecked}`, ...padding, '', ''])]);
   for (const p of problemRows) lines.push([problems[p].name, problems[p].path, ...columns.flatMap(s => { const entry = rows[p][s]; return entry ? [kinds[entry[0]].code, ...padding.map(() => entry[3] || ''), number(entry[1]), number(entry[2])] : ['', ...padding, '', '']; })]);
   const blob = new Blob([lines.map(line => line.map(value => quote(String(value))).join(',')).join('\n') + '\n'], {type: 'text/csv'});
   const link = make('a'); link.href = URL.createObjectURL(blob); link.download = {{ (job_name ~ '-solver-problem-pairs.csv')|tojson }}; document.body.append(link); link.click(); link.remove();

@@ -549,7 +549,10 @@ function pairHeading(task){
 }
 async function openOutput(task){
  const panel=$('#call-output');showOutputDialog(panel);$('#stream').closest('label').hidden=false;showPairHeading(task);highlightShell($('#command'),`Solver command: ${task.command}\nLimiter command: ${task.limiter_command||'Unavailable for this older job'}\nWorking directory: ${task.directory}`);$('#command').hidden=false;text('#output-info',task.problem);text('#output-text','Loading saved output…');selectedOutput=null;
- try{const data=await api(`/api/jobs/${encodeURIComponent(document.body.dataset.job)}/output/${task.id}?`+params({}));selectedOutput=data;if($('#stream').value==='solver_combined'&&!data.streams.solver_combined?.exists)$('#stream').value='solver';renderOutput();}catch(error){text('#output-text',error.message);}
+ try{const data=await api(`/api/jobs/${encodeURIComponent(document.body.dataset.job)}/output/${task.id}?`+params({}));selectedOutput=data;
+  // The certifier's streams are listed only for pairs whose certifier ran.
+  for(const option of $('#stream').options)if(option.value.startsWith('certifier'))option.hidden=!data.streams[option.value]?.exists;
+  if(($('#stream').value==='solver_combined'||$('#stream').selectedOptions[0]?.hidden)&&!data.streams[$('#stream').value]?.exists)$('#stream').value='solver';renderOutput();}catch(error){text('#output-text',error.message);}
 }
 async function openDiagnostic(task){
  const panel=$('#call-output');showOutputDialog(panel);$('#stream').closest('label').hidden=true;
@@ -931,7 +934,7 @@ $('#connection-test')?.addEventListener('click',async()=>{
   const unfinished=entry.finished===false||/^(pending|running|INP)$/.test(entry.code);
   td.classList.add(unfinished?'matrix-unfinished':entry.success?'matrix-success':'matrix-nosuccess');
   if(selectedOutcomes.length&&!selectedCell(entry))td.classList.add('matrix-dimmed');
-  td.title=entry.finished===false?`${entry.label} · ${entry.state||'not finished'}\nClick to show this pair's details`:`${entry.label}${entry.display?` · ${entry.display}`:''}\nCPU ${duration(entry.cpu)} · WC ${duration(entry.wall)}\nClick to show this pair's output`;
+  td.title=entry.finished===false?`${entry.label} · ${entry.state||'not finished'}\nClick to show this pair's details`:`${entry.label}${entry.display?` · ${entry.display}`:''}\nCPU ${duration(entry.cpu)} · WC ${duration(entry.wall)}${entry.certifier_cpu!=null||entry.certifier_wall!=null?`\nCertifier CPU ${duration(entry.certifier_cpu)} · WC ${duration(entry.certifier_wall)}`:''}\nClick to show this pair's output`;
   td.tabIndex=0;td.dataset.taskId=entry.id;td.classList.add('matrix-clickable');return td;
  }
  function render(data){
@@ -944,6 +947,12 @@ $('#connection-test')?.addEventListener('click',async()=>{
   const timesRow=el('tr','','matrix-success-row matrix-times-row'),timesLabel=el('th','Success CPU/WC');timesLabel.scope='row';timesLabel.title='Average CPU/WC time of each solver’s successful solver-problem pairs';
   timesRow.append(timesLabel,...data.solvers.map((solver,index)=>{const counts=data.summary?.[index]||{};const th=el('th',pairTimes(counts.success_cpu,counts.success_wall)||'—','matrix-total');th.title=`${solver}: average CPU/WC time of its successful pairs`;return th;}));
   head.append(headRow,successRow,timesRow);
+  // With a certifier (or a postprocessor that reports certificates): each solver's certified/non-certified/unchecked counts.
+  if(data.certifying){
+   const certifiedRow=el('tr','','matrix-success-row matrix-certified-row'),certifiedLabel=el('th','Certified');certifiedLabel.scope='row';certifiedLabel.title='Certified/non-certified/unchecked certificates of each solver';
+   certifiedRow.append(certifiedLabel,...data.solvers.map((solver,index)=>{const counts=data.summary?.[index]||{};const th=el('th',[counts.certified,counts.non_certified,counts.unchecked].map(value=>(value||0).toLocaleString()).join('/'),'matrix-total');th.title=`${solver}: ${counts.certified||0} certified, ${counts.non_certified||0} non-certified, ${counts.unchecked||0} unchecked`;return th;}));
+   head.append(certifiedRow);
+  }
   const body=el('tbody');
   for(const row of data.rows){
    const tr=el('tr'),name=el('th');name.scope='row';const first=row.cells.find(Boolean);

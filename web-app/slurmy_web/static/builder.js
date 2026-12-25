@@ -50,7 +50,7 @@ const initial=JSON.parse($('#builder-initial').textContent||'{}');const context=
   const shown=list.querySelectorAll(':scope>.configuration');
   if(cards.some((card,index)=>card!==shown[index]))list.append(...cards);
  }
- function add(template,target){const node=$('#'+template).content.firstElementChild.cloneNode(true);node.querySelector('.add-name-files')?.addEventListener('click',event=>addNameFile(node,event.currentTarget));prefillExamples(node);if(node.matches('.configuration')){node._added=solversAdded++;node.querySelector('[name="solver_name"]').value='';node.querySelector('[name="cpu_limit"]').dataset.cpuAuto='true';if(workflowResources)applyWorkflowResources(node);}$('.remove',node).addEventListener('click',()=>{node.remove();if(target==='globs'||target==='axiom-globs')updateProblemStatus();if(target==='limiter-resources')updateLimiterStatus();updateStepStates();});$('#'+target).append(node);setupBrowsers(node);if(['globs','axiom-globs'].includes(target)&&rootValue('host')!=='local'&&document.body.dataset.tptpRoot){const input=node.querySelector('[data-path]');setSourceValue(input,`cluster:${document.body.dataset.tptpRoot.replace(/\/$/,'')}/${document.body.dataset.tptpVersion}/${target==='globs'?'Problems':'Axioms'}/**/*.${target==='globs'?'p':'ax'}`);}shellEditors(node);node.querySelectorAll('textarea[name="postprocessor_command"]').forEach(shellEditor);window.initCollapsibles?.();if(node.matches('.configuration')){showPostprocessorValues(node);updateSolverStatus(node);queueMicrotask(()=>checkThreads(node.querySelector('[name="threads_per_core"]')));}if(target==='globs'||target==='axiom-globs')updateProblemStatus();if(target==='limiter-resources')updateLimiterStatus();updateStepStates();return node;}
+ function add(template,target){const node=$('#'+template).content.firstElementChild.cloneNode(true);node.querySelector('.add-name-files')?.addEventListener('click',event=>addNameFile(node,event.currentTarget));prefillExamples(node);if(node.matches('.configuration')){node._added=solversAdded++;node.querySelector('[name="solver_name"]').value='';node.querySelector('[name="cpu_limit"]').dataset.cpuAuto='true';if(workflowResources)applyWorkflowResources(node);if(workflowCertifier)applyWorkflowCertifier(node);}$('.remove',node).addEventListener('click',()=>{node.remove();if(target==='globs'||target==='axiom-globs')updateProblemStatus();if(target==='limiter-resources')updateLimiterStatus();updateStepStates();});$('#'+target).append(node);setupBrowsers(node);if(['globs','axiom-globs'].includes(target)&&rootValue('host')!=='local'&&document.body.dataset.tptpRoot){const input=node.querySelector('[data-path]');setSourceValue(input,`cluster:${document.body.dataset.tptpRoot.replace(/\/$/,'')}/${document.body.dataset.tptpVersion}/${target==='globs'?'Problems':'Axioms'}/**/*.${target==='globs'?'p':'ax'}`);}shellEditors(node);node.querySelectorAll('textarea[name="postprocessor_command"]').forEach(shellEditor);window.initCollapsibles?.();if(node.matches('.configuration')){showPostprocessorValues(node);updateSolverStatus(node);queueMicrotask(()=>checkThreads(node.querySelector('[name="threads_per_core"]')));}if(target==='globs'||target==='axiom-globs')updateProblemStatus();if(target==='limiter-resources')updateLimiterStatus();updateStepStates();return node;}
  $('#add-configuration').addEventListener('click',()=>{const card=add('configuration-template','configurations');$('#builder-error').hidden=true;visibility();card.scrollIntoView({behavior:'smooth',block:'start'});});
  $('#add-glob').addEventListener('click',()=>add('glob-template','globs'));
  $('#add-axiom-glob').addEventListener('click',()=>add('axiom-glob-template','axiom-globs'));
@@ -259,13 +259,38 @@ function nameFilesStatus(row){return (row._nameFiles||[]).some(file=>file.path)?
   queueMicrotask(()=>{checkThreads(section.querySelector('[name="threads_per_core"]'));updateWorkflowResources(section);});
   return section;
  })();
+ // Workflow-level certifier: the same fields as each solver's Certifier section, used as the starting
+ // values for new solvers and by each solver's "Reset to workflow certifier" button.
+ const CERTIFIER_FIELDS=['certifier_directory','certifier_command','certifier_wc_limit','certifier_cpu_limit','certifier_mem_limit','certifier_required'];
+ const NO_CERTIFIER={certifier_directory:'',certifier_command:'',certifier_wc_limit:'',certifier_cpu_limit:'',certifier_mem_limit:'',certifier_required:'false'};
+ const workflowCertifier=(()=>{
+  const body=$('#configuration-template').content.querySelector('[data-solver-section="certifier"] .solver-section-body').cloneNode(true);
+  body.querySelector('.resources-reset')?.remove();
+  const section=el('div',undefined,'workflow-default-group');section.id='workflow-certifier';
+  const heading=el('div',undefined,'workflow-default-heading'),status=el('span','No certifier','solver-section-status');status.setAttribute('aria-live','polite');
+  heading.append(el('span','Certifier'),status);
+  section.append(heading,body);
+  $('#workflow-postprocessing').before(section);
+  const saved=initial.certifier_defaults;
+  if(saved&&typeof saved==='object')fill(section,Object.fromEntries(CERTIFIER_FIELDS.filter(name=>name in saved).map(name=>[name,saved[name]])));
+  queueMicrotask(()=>{setupBrowsers(section);for(const input of section.querySelectorAll('[data-path]'))if(input.value.trim())validatePath(input);updateWorkflowCertifier();});
+  return section;
+ })();
+ function applyWorkflowCertifier(card){
+  for(const name of CERTIFIER_FIELDS){
+   const source=workflowCertifier.querySelector(`[name="${name}"]`),field=card.querySelector(`[name="${name}"]`);if(!field)continue;
+   field.value=source.value;
+   // A folder the workflow default already found needs no second check.
+   if(source.dataset.validated===source.value)field.dataset.validated=field.value;else delete field.dataset.validated;
+  }
+ }
  function workflowResourceValues(){const values=Object.fromEntries(RESOURCE_FIELDS.map(name=>[name,workflowResources.querySelector(`[name="${name}"]`).value]));const cores=workflowResources.querySelector('[name="cores"]');values.cores=cores.value||cores.dataset.coreRequest||'1';values.cpu_auto=workflowResources.querySelector('[name="cpu_limit"]').dataset.cpuAuto==='true';return values;}
  function applyWorkflowResources(card){
   const values=workflowResourceValues();
   for(const name of RESOURCE_FIELDS){const field=card.querySelector(`[name="${name}"]`);if(!field)continue;if(name==='cores')setCoreRequest(field,values.cores);else field.value=values[name];}
   card.querySelector('[name="cpu_limit"]').dataset.cpuAuto=String(values.cpu_auto);
  }
- for(const values of initial.configurations||[]){const card=add('configuration-template','configurations');fill(card,{...values,solver_name:values.solver_name||values.command?.trim().split(/\s+/)[0]?.split('/').pop()||''});const resource=(initial.resources||[]).find(item=>item.role==='solver'&&item.root===values.solver_directory);if(resource)fill(card,{build_mode:resource.mode,build_source:resource.source,build_script:resource.script,build_policy:resource.build_policy||'always'});setCardCollapsed(card,true);}
+ for(const values of initial.configurations||[]){const card=add('configuration-template','configurations');fill(card,{...NO_CERTIFIER,...values,solver_name:values.solver_name||values.command?.trim().split(/\s+/)[0]?.split('/').pop()||''});const resource=(initial.resources||[]).find(item=>item.role==='solver'&&item.root===values.solver_directory);if(resource)fill(card,{build_mode:resource.mode,build_source:resource.source,build_script:resource.script,build_policy:resource.build_policy||'always'});setCardCollapsed(card,true);}
  const globs=initial.globs?.length?initial.globs:[];for(const [index,value] of globs.entries())fill(add('glob-template','globs'),value===null?null:{glob:value,problem_selection:initial.problem_selections?.[index]||'',problem_selection_mode:initial.problem_selection_modes?.[index],problem_selection_files:initial.problem_selection_files?.[index]});
  for(const value of Array.isArray(initial.axiom_globs)?initial.axiom_globs:document.body.dataset.host==='local'||!document.body.dataset.tptpRoot?[]:[`cluster:${document.body.dataset.tptpRoot.replace(/\/$/,'')}/${document.body.dataset.tptpVersion}/Axioms/**/*.ax`])fill(add('axiom-glob-template','axiom-globs'),{axiom_glob:value});
  let limiterLoaded=false;
@@ -467,7 +492,7 @@ function nameFilesStatus(row){return (row._nameFiles||[]).some(file=>file.path)?
   cards.forEach((card,index)=>{card.dataset.state=names[index]&&names.filter(name=>name===names[index]).length===1&&[...card.querySelectorAll('.solver-card-section')].every(section=>section.dataset.state==='valid')?'valid':'invalid';});
   const mode=rootValue('mode');
   const basics=['name','partition'].every(name=>form.querySelector(`[name="${name}"]`)?.validity.valid&&rootValue(name).trim());
-  const solvers=mode==='interactive'?$('#workflow-postprocessing').dataset.state==='valid'&&$('#workflow-resources')?.dataset.state==='valid'&&cards.length>0&&cards.every(card=>card.dataset.state==='valid'):
+  const solvers=mode==='interactive'?$('#workflow-postprocessing').dataset.state==='valid'&&$('#workflow-resources')?.dataset.state==='valid'&&$('#workflow-certifier')?.dataset.state!=='invalid'&&cards.length>0&&cards.every(card=>card.dataset.state==='valid'):
    mode==='jobpairs'?readyPath(form.querySelector('[name="jobpairs"]')):
    mode==='configurations'?readyPath(form.querySelector('[name="configurations_file"]')):false;
   const problems=['problem-selection','axiom-selection'].every(id=>$('#'+id)?.dataset.state==='valid');
@@ -656,9 +681,24 @@ function nameFilesStatus(row){return (row._nameFiles||[]).some(file=>file.path)?
  }
  function updateWorkflowDefaults(){
   const wrapper=$('#workflow-defaults');if(!wrapper)return;
-  const pending=[['resources',$('#workflow-resources')],['postprocessing',$('#workflow-postprocessing')]].filter(([,group])=>group?.dataset.state!=='valid').map(([name])=>name);
+  const pending=[['resources',$('#workflow-resources')],['certifier',$('#workflow-certifier')],['postprocessing',$('#workflow-postprocessing')]].filter(([,group])=>group?.dataset.state!=='valid').map(([name])=>name);
   wrapper.dataset.state=pending.length?'invalid':'valid';
   $('summary .solver-section-status',wrapper).textContent=pending.length?'Check '+pending.join(' and '):'Defaults ready';
+ }
+ // A certifier needs both its folder and its invocation; neither means no certifier.
+ function certifierReadiness(container){
+  const value=name=>container.querySelector(`[name="${name}"]`).value.trim(),directory=container.querySelector('[name="certifier_directory"]');
+  const used=Boolean(value('certifier_directory')||value('certifier_command'));
+  const ready=!used||(Boolean(directory.value.trim())&&directory.dataset.validated===directory.value&&Boolean(value('certifier_command'))&&
+   /^(0|[1-9][0-9]*)?$/.test(value('certifier_wc_limit'))&&/^(0|[1-9][0-9]*)?$/.test(value('certifier_cpu_limit'))&&
+   /^((0|[1-9][0-9]*)\s*(MB|MiB|GB|GiB|TB|TiB)?)?$/i.test(value('certifier_mem_limit')));
+  return {used,ready};
+ }
+ function updateWorkflowCertifier(){
+  const section=$('#workflow-certifier');if(!section)return;
+  const {used,ready}=certifierReadiness(section);section.dataset.state=ready?'valid':'invalid';
+  $('.solver-section-status',section).textContent=ready?(used?'Certifier ready':'No certifier'):'Set folder, invocation and limits';
+  updateWorkflowDefaults();updateStepStates();
  }
  function openWorkflowDefaults(){const wrapper=$('#workflow-defaults');if(wrapper)wrapper.open=true;}
  function refreshResources(card){if(!card)return;if(card.id==='workflow-resources')updateWorkflowResources(card);else updateSolverStatus(card);}
@@ -684,7 +724,12 @@ function nameFilesStatus(row){return (row._nameFiles||[]).some(file=>file.path)?
   const postReady=positiveTimeout(card)&&(!override||postMode==='none'||postMode==='default'||(pathReady('postprocessor_directory')&&card.querySelector('[name="postprocessor_command"]').dataset.commandValidated===postprocessorKey(card)));
   const buildReady=!buildSelected||((!value('build_source')||pathReady('build_source'))&&pathReady('build_script'));
   const limitsReady=resourcesReady(card);
+  const certifier=certifierReadiness(card);
+  // The certifier runs only for a Success, which only a postprocessor reports.
+  const certifierWithoutPost=certifier.used&&(postMode==='none'||(postMode==='workflow'&&postField($('#workflow-postprocessing'),'mode').value==='none'));
+  const certifierReady=!certifierWithoutPost&&certifier.ready;
   for(const [section,ready,good,bad] of [
+   ['certifier',certifierReady,certifier.used?'Certifier ready':'No certifier',certifierWithoutPost?'Needs a postprocessor (see Postprocessing)':'Set folder, invocation and limits'],
    ['postprocessing',postReady,!override?'Uses workflow setting':postMode==='none'?'Disabled':postMode==='default'?'SZS postprocessor':'Custom postprocessor ready','Set folder, command and timeout'],
    ['runtime',runtimeReady,'Runtime ready','Set root and command'],
    ['build',buildReady,buildSelected?'Build ready':'No build selected','Set a valid source (or leave blank) and build script'],
@@ -694,8 +739,14 @@ function nameFilesStatus(row){return (row._nameFiles||[]).some(file=>file.path)?
   card.dataset.state=Boolean(value('solver_name'))&&[...card.querySelectorAll('.solver-card-section')].every(section=>section.dataset.state==='valid')?'valid':'invalid';
   updateStepStates();
  }
- form.addEventListener('input',event=>{const card=event.target.closest('.configuration');if(card){if(event.target.name==='solver_name')configurationTitle(card);updateSolverStatus(card);}else if(event.target.closest('#workflow-resources'))updateWorkflowResources(workflowResources);});
- form.addEventListener('change',event=>{const card=event.target.closest('.configuration');if(card)updateSolverStatus(card);else if(event.target.closest('#workflow-resources'))updateWorkflowResources(workflowResources);});
+ form.addEventListener('input',event=>{const card=event.target.closest('.configuration');if(card){if(event.target.name==='solver_name')configurationTitle(card);updateSolverStatus(card);}else if(event.target.closest('#workflow-resources'))updateWorkflowResources(workflowResources);else if(event.target.closest('#workflow-certifier'))updateWorkflowCertifier();});
+ form.addEventListener('change',event=>{const card=event.target.closest('.configuration');if(card)updateSolverStatus(card);else if(event.target.closest('#workflow-resources'))updateWorkflowResources(workflowResources);else if(event.target.closest('#workflow-certifier'))updateWorkflowCertifier();});
+ form.addEventListener('click',event=>{
+  const reset=event.target.closest('[data-reset-certifier]');if(!reset)return;
+  const card=reset.closest('.configuration');applyWorkflowCertifier(card);
+  for(const input of card.querySelectorAll('[name="certifier_directory"]'))if(input.value.trim()&&input.dataset.validated!==input.value)validatePath(input);
+  updateSolverStatus(card);
+ });
  form.addEventListener('click',event=>{
   const reset=event.target.closest('[data-reset-resources]');if(!reset)return;
   const card=reset.closest('.configuration');applyWorkflowResources(card);
@@ -815,13 +866,13 @@ function nameFilesStatus(row){return (row._nameFiles||[]).some(file=>file.path)?
  form.addEventListener('focusout',event=>{if(['command','solver_directory'].includes(event.target.name)){const card=event.target.closest('.configuration');if(card)validateSolverCommand(card);}});
  for(const card of document.querySelectorAll('.configuration'))queueMicrotask(()=>validateSolverCommand(card));
  async function validatePath(input){
-  const status=$('.validation',input.closest('label'));if(!input.value.trim()){if(status)status.textContent='';const card=input.closest('.configuration');if(card)updateSolverStatus(card);return false;}
+  const status=$('.validation',input.closest('label'));if(!input.value.trim()){if(status)status.textContent='';const card=input.closest('.configuration');if(card)updateSolverStatus(card);if(input.closest('#workflow-certifier'))updateWorkflowCertifier();return false;}
   const selection=()=>input.name==='glob'?input.closest('.glob-row').querySelector('[name="problem_selection"]')?.value||'':'';
   const originalSelection=selection();
   if(/^(tptp:\/\/|cluster:|local:)/.test(input.value))setSourceValue(input,input.value);const original=input.value,originalSource=sourceValue(input);if(status){status.className='validation';status.textContent='Checking…';}
   const finish=beginWork(input.name==='glob'?'Checking problem path or archive…':input.name==='axiom_glob'?'Checking axiom path or archive…':'Checking local path…');
-  try{const result=await api('/api/validate-path?'+params({host:rootValue('host')}),{kind:input.dataset.path,role:input.name==='axiom_glob'?'axiom':'problem',value:originalSource,selection:originalSelection});if(input.value!==original||sourceValue(input)!==originalSource||selection()!==originalSelection)return false;if(status){status.className='validation valid';const where=input._sourceSelect?(input._sourceSelect.value==='cluster'?'on cluster · ':'local · '):'';status.textContent=result.count?`${result.count} files matched · ${where}${clusterDisplay(result.path)}`:`Found · ${where}${clusterDisplay(result.path)}`;}input.dataset.validated=original;if(input.name==='glob')input.dataset.problemCount=String(result.count||1);const card=input.closest('.configuration');if(card)updateSolverStatus(card);if(input.name==='glob'||input.name==='axiom_glob')updateProblemStatus();if(input.closest('#limiter-resources'))updateLimiterStatus();updateStepStates();return true;}
-  catch(error){if(input.value===original&&sourceValue(input)===originalSource&&selection()===originalSelection&&status){status.className='validation invalid';status.textContent=error.message;}delete input.dataset.validated;const card=input.closest('.configuration');if(card)updateSolverStatus(card);if(input.name==='glob'||input.name==='axiom_glob')updateProblemStatus();if(input.closest('#limiter-resources'))updateLimiterStatus();updateStepStates();return false;}
+  try{const result=await api('/api/validate-path?'+params({host:rootValue('host')}),{kind:input.dataset.path,role:input.name==='axiom_glob'?'axiom':'problem',value:originalSource,selection:originalSelection});if(input.value!==original||sourceValue(input)!==originalSource||selection()!==originalSelection)return false;if(status){status.className='validation valid';const where=input._sourceSelect?(input._sourceSelect.value==='cluster'?'on cluster · ':'local · '):'';status.textContent=result.count?`${result.count} files matched · ${where}${clusterDisplay(result.path)}`:`Found · ${where}${clusterDisplay(result.path)}`;}input.dataset.validated=original;if(input.name==='glob')input.dataset.problemCount=String(result.count||1);const card=input.closest('.configuration');if(card)updateSolverStatus(card);if(input.closest('#workflow-certifier'))updateWorkflowCertifier();if(input.name==='glob'||input.name==='axiom_glob')updateProblemStatus();if(input.closest('#limiter-resources'))updateLimiterStatus();updateStepStates();return true;}
+  catch(error){if(input.value===original&&sourceValue(input)===originalSource&&selection()===originalSelection&&status){status.className='validation invalid';status.textContent=error.message;}delete input.dataset.validated;const card=input.closest('.configuration');if(card)updateSolverStatus(card);if(input.closest('#workflow-certifier'))updateWorkflowCertifier();if(input.name==='glob'||input.name==='axiom_glob')updateProblemStatus();if(input.closest('#limiter-resources'))updateLimiterStatus();updateStepStates();return false;}
   finally{finish();}
  }
  form.addEventListener('focusout',event=>{if(event.target.matches('[data-path]'))validatePath(event.target);});
@@ -859,7 +910,7 @@ function nameFilesStatus(row){return (row._nameFiles||[]).some(file=>file.path)?
  for(const input of document.querySelectorAll('[name="glob"],[name="axiom_glob"]'))if(input.value.trim()&&!input.value.includes('/path/to/'))validatePath(input);
  for(const input of document.querySelectorAll('#limiter-resources [data-path],#limiter-invocation-section [name="root"]'))if(input.value.trim()&&!input.value.includes('/path/to/'))validatePath(input);
  function fields(card){return Object.fromEntries([...card.querySelectorAll('[name]')].map(n=>[n.name,n.type==='checkbox'?n.checked:n.value]));}
- function payload(){const names=['name','partition','account','reservation','batch_size','max_outstanding','pair_order','mode','jobpairs','configurations_file','building_mode','building_file','limiter_mode','limiter_file','limiter'];const data=Object.fromEntries(names.map(n=>[n,rootValue(n)]));data.host=rootValue('host');data.postprocessor=Object.fromEntries(['mode','directory','command','timeout'].map(key=>[key,postField($('#workflow-postprocessing'),key).value]));data.get_computer_info=form.querySelector('[name="get_computer_info"]').checked;const cards=solverCards();data.configurations=cards.map(card=>{const row=fields(card);for(const key of Object.keys(row))if(key.startsWith('build_'))delete row[key];row.cpus='auto';return row;});data.resources=[...document.querySelectorAll('.resource')].sort((a,b)=>Number(a.dataset.resourceOrder)-Number(b.dataset.resourceOrder)).filter(node=>data.mode!=='interactive'||node.dataset.resourceRole==='limiter').map(node=>({...fields(node),...(node._rootInput?{root:node._rootInput.value}:{}),role:node.dataset.resourceRole}));if(data.mode==='interactive'&&data.building_mode==='create'){const seen=new Map();for(const card of cards){const value=fields(card);const resource={role:'solver',root:value.solver_directory,mode:value.build_mode,source:value.build_source,script:value.build_script,build_policy:value.build_policy,artifact:value.build_mode==='script'?solverArtifact(value.command,value.solver_directory):''};const previous=seen.get(resource.root);if(previous){if(resource.mode!=='none'&&previous.mode!=='none'&&JSON.stringify(resource)!==JSON.stringify(previous))throw new Error(`Conflicting build settings for solver root ${resource.root}`);if(previous.mode==='none'&&resource.mode!=='none')Object.assign(previous,resource);}else{seen.set(resource.root,resource);data.resources.push(resource);}}}data.globs=[...document.querySelectorAll('[name="glob"]')].map(sourceValue);data.problem_selections=[...document.querySelectorAll('[name="problem_selection"]')].map(n=>n.value);data.problem_selection_files=[...document.querySelectorAll('#globs .glob-row')].map(row=>row._nameFiles||[]);data.problem_selection_modes=[...document.querySelectorAll('.problem-names-mode')].map(n=>n.value);data.pair_resources=workflowResourceValues();data.axiom_mode='custom';data.axiom_globs=[...document.querySelectorAll('[name="axiom_glob"]')].map(sourceValue);return data;}
+ function payload(){const names=['name','partition','account','reservation','batch_size','max_outstanding','pair_order','mode','jobpairs','configurations_file','building_mode','building_file','limiter_mode','limiter_file','limiter'];const data=Object.fromEntries(names.map(n=>[n,rootValue(n)]));data.host=rootValue('host');data.postprocessor=Object.fromEntries(['mode','directory','command','timeout'].map(key=>[key,postField($('#workflow-postprocessing'),key).value]));data.get_computer_info=form.querySelector('[name="get_computer_info"]').checked;const cards=solverCards();data.configurations=cards.map(card=>{const row=fields(card);for(const key of Object.keys(row))if(key.startsWith('build_'))delete row[key];row.cpus='auto';return row;});data.resources=[...document.querySelectorAll('.resource')].sort((a,b)=>Number(a.dataset.resourceOrder)-Number(b.dataset.resourceOrder)).filter(node=>data.mode!=='interactive'||node.dataset.resourceRole==='limiter').map(node=>({...fields(node),...(node._rootInput?{root:node._rootInput.value}:{}),role:node.dataset.resourceRole}));if(data.mode==='interactive'&&data.building_mode==='create'){const seen=new Map();for(const card of cards){const value=fields(card);const resource={role:'solver',root:value.solver_directory,mode:value.build_mode,source:value.build_source,script:value.build_script,build_policy:value.build_policy,artifact:value.build_mode==='script'?solverArtifact(value.command,value.solver_directory):''};const previous=seen.get(resource.root);if(previous){if(resource.mode!=='none'&&previous.mode!=='none'&&JSON.stringify(resource)!==JSON.stringify(previous))throw new Error(`Conflicting build settings for solver root ${resource.root}`);if(previous.mode==='none'&&resource.mode!=='none')Object.assign(previous,resource);}else{seen.set(resource.root,resource);data.resources.push(resource);}}}data.globs=[...document.querySelectorAll('[name="glob"]')].map(sourceValue);data.problem_selections=[...document.querySelectorAll('[name="problem_selection"]')].map(n=>n.value);data.problem_selection_files=[...document.querySelectorAll('#globs .glob-row')].map(row=>row._nameFiles||[]);data.problem_selection_modes=[...document.querySelectorAll('.problem-names-mode')].map(n=>n.value);data.pair_resources=workflowResourceValues();data.certifier_defaults=Object.fromEntries(CERTIFIER_FIELDS.map(name=>[name,workflowCertifier.querySelector(`[name="${name}"]`).value]));data.axiom_mode='custom';data.axiom_globs=[...document.querySelectorAll('[name="axiom_glob"]')].map(sourceValue);return data;}
  function solverArtifact(command,root){if(/^(?:\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*|exec)\s+)*\s*cluster:/.test(command))throw new Error('A cluster: executable already exists on the cluster; choose No build for this solver.');const executable=command.trim().match(/^(?:'([^']+)'|"([^"]+)"|(\S+))/)?.slice(1).find(Boolean)||'';if(!executable)throw new Error('Enter the solver command before configuring its build.');const path=executable.startsWith(root+'/')?executable.slice(root.length+1):executable.replace(/^\.\//,'');if(path.startsWith('/')||path==='..'||path.startsWith('../')||path.includes('/../')||path.includes('{{'))throw new Error('For a remote build, start the solver command with an executable relative to the solver root.');return path;}
  const batchInput=form.querySelector('[name="batch_size"]');
  let batchRequest=0,batchTimer=null,lastBatchSuggestion=null;
@@ -922,7 +973,7 @@ function nameFilesStatus(row){return (row._nameFiles||[]).some(file=>file.path)?
    const time=card('5. Respect the SLURM WC Time Limit',`${amount(data.wall_limit_seconds,'second')}/batch = ${data.wall_limit_label||'reported SLURM limit'}/batch`,'Use the largest WC (wall-clock) limit of any pair as a conservative bound. Include the same startup and per-pair overhead as the submission planner.');
    if(data.wall_time_unknown)time.append(el('p','A zero WC limit is unbounded, so no finite batch size can be guaranteed to finish within the reported SLURM time limit. The capacity/window estimate is retained; SLURM may stop an unfinished batch at its allocation limit.'));
    else{
-    (data.configuration_wall_seconds||[]).forEach((wall,index)=>explain(time,`${data.configuration_names[index]}: ${amount(wall,'second')}/pair WC + ${amount(data.pair_overhead_seconds,'second')}/pair overhead + ${amount(data.configuration_postprocessor_seconds[index],'second')}/pair postprocessing = ${amount(wall+data.pair_overhead_seconds+data.configuration_postprocessor_seconds[index],'second')}/pair`,'Active postprocessing reserves timeout + 5 seconds; disabled postprocessing reserves zero.'));
+    (data.configuration_wall_seconds||[]).forEach((wall,index)=>explain(time,`${data.configuration_names[index]}: ${amount(wall,'second')}/pair WC + ${amount(data.pair_overhead_seconds,'second')}/pair overhead + ${amount(data.configuration_postprocessor_seconds[index],'second')}/pair postprocessing${data.configuration_certifier_seconds?.[index]?` + ${amount(data.configuration_certifier_seconds[index],'second')}/pair certifier`:''} = ${amount(wall+data.pair_overhead_seconds+data.configuration_postprocessor_seconds[index]+(data.configuration_certifier_seconds?.[index]||0),'second')}/pair`,'Active postprocessing reserves timeout + 5 seconds; disabled postprocessing reserves zero. A certifier reserves its WC limit + 30 seconds.'));
     explain(time,`floor((${amount(data.wall_limit_seconds,'second')}/batch − ${amount(data.batch_startup_seconds,'second')}/batch startup) ÷ ${amount(data.max_pair_budget_seconds,'second')}/pair combined budget) = ${amount(data.wall_time_capacity,'pair')}/batch`,'Postprocessing reserves timeout + 5 seconds per active pair; None adds zero. The capacity uses the largest combined pair budget. Faster pairs may finish sooner.');
     if(!data.wall_single_pair_fits)time.append(el('p','Even one pair can exceed this budget. A batch size of 1 is suggested, but finishing before the SLURM limit cannot be guaranteed.'));
    }
@@ -1005,7 +1056,8 @@ function nameFilesStatus(row){return (row._nameFiles||[]).some(file=>file.path)?
 
   if(step===0&&rootValue('mode')==='interactive'&&!$('#configurations .configuration'))throw new Error('Add a solver or copy one from an existing workflow before continuing.');
   if(step===0&&rootValue('mode')==='interactive')await Promise.all([...document.querySelectorAll('.configuration,#workflow-resources')].map(waitForPlacement));
-  if(step===0&&rootValue('mode')==='interactive'){updateWorkflowResources(workflowResources);if(workflowResources.dataset.state!=='valid'){openWorkflowDefaults();workflowResources.querySelector('input,select')?.focus();throw new Error('Complete the workflow solver-problem pair resources before continuing.');}}
+  if(step===0&&rootValue('mode')==='interactive'){updateWorkflowResources(workflowResources);if(workflowResources.dataset.state!=='valid'){openWorkflowDefaults();workflowResources.querySelector('input,select')?.focus();throw new Error('Complete the workflow solver-problem pair resources before continuing.');}
+   updateWorkflowCertifier();if(workflowCertifier.dataset.state==='invalid'){openWorkflowDefaults();workflowCertifier.querySelector('input,textarea')?.focus();throw new Error('Complete the workflow certifier, or empty its folder and invocation, before continuing.');}}
   if(step===0&&rootValue('mode')==='interactive')for(const card of document.querySelectorAll('.configuration'))await validateEnvironment(card);
   if(step===0&&rootValue('mode')==='interactive'&&!await validatePostprocessor($('#workflow-postprocessing'))){openWorkflowDefaults();throw new Error('Correct the workflow postprocessor folder and command.');}
   const inputs=[...sections[step].querySelectorAll('input,textarea,select')].filter(n=>n.type!=='hidden'&&!n.closest('[hidden]'));

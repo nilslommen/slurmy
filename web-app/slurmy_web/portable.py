@@ -101,6 +101,20 @@ def export_bundle(directory, host):
                 candidate = Path(value)
                 if candidate.is_absolute() and candidate.exists() and not value.startswith(('/usr/bin/', '/bin/')):
                     paths.add(candidate); command_assets.add(str(candidate))
+    # A certifier's folder travels with the workflow, like a solver root, and so do absolute
+    # executables and scripts its invocation names outside that folder, as for postprocessors.
+    for row in rows:
+        if row.get('certifier_directory'):
+            row['certifier_directory'] = str(path_at(row['certifier_directory'], directory))
+            paths.add(Path(row['certifier_directory']))
+            if re.match(r'^(?:\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*|exec)\s+)*\s*cluster:', row.get('certifier_command') or ''):
+                continue  # already on the cluster
+            for word in shlex.split(row.get('certifier_command') or ''):
+                value = word.split('=', 1)[-1]
+                candidate = Path(value)
+                if (candidate.is_absolute() and candidate.exists() and not value.startswith(('/usr/bin/', '/bin/'))
+                        and not candidate.is_relative_to(row['certifier_directory'])):
+                    paths.add(candidate); command_assets.add(str(candidate))
     remote = set()
     for row in rows:
         row['solver_directory'] = str(path_at(row['solver_directory'], directory))
@@ -319,6 +333,9 @@ def import_bundle(stream, name, selected_host=None):
             row['problem'] = local(old); mapping[old] = row['problem']
             old_solver = row['solver_directory']; row['solver_directory'] = local(old_solver)
             mapping[old_solver] = row['solver_directory']
+            if row.get('certifier_directory'):
+                old_certifier = row['certifier_directory']; row['certifier_directory'] = local(old_certifier)
+                mapping[old_certifier] = row['certifier_directory']
             normalized.append(row)
         global_post['command'] = command_paths(global_post['command'], mapping)
         relocated_commands = {}
@@ -329,6 +346,8 @@ def import_bundle(stream, name, selected_host=None):
             row['command'] = relocated_commands[command]
             if row['postprocessor_mode'] == 'custom':
                 row['postprocessor_command'] = command_paths(row['postprocessor_command'], mapping)
+            if row.get('certifier_command'):
+                row['certifier_command'] = command_paths(row['certifier_command'], mapping)
         resources = []
         for build in builds:
             resources.append({**build, 'legacy': bool(build.get('recipe') and not build.get('artifact')), **{key: local(build[key]) if build.get(key) else '' for key in ('root','source','recipe')}})
@@ -392,7 +411,9 @@ def import_bundle(stream, name, selected_host=None):
         validation_rows = [{**row, 'problem': row['problem'].replace(str(destination), str(staging), 1),
                             'solver_directory': row['solver_directory'].replace(str(destination), str(staging), 1),
                             'postprocessor_directory': row.get('postprocessor_directory', '').replace(str(destination), str(staging), 1),
-                            'postprocessor_command': row.get('postprocessor_command', '').replace(str(destination), str(staging))}
+                            'postprocessor_command': row.get('postprocessor_command', '').replace(str(destination), str(staging)),
+                            'certifier_directory': row.get('certifier_directory', '').replace(str(destination), str(staging), 1),
+                            'certifier_command': row.get('certifier_command', '').replace(str(destination), str(staging))}
                            for row in normalized]
         check_pairs = staging/'.validate-pairs.csv'
         check_pairs.write_text(workflows.csv_text(validation_rows))

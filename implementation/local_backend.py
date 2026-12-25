@@ -301,11 +301,13 @@ def dispatch(workflow,name=None):
     metadata=read_json(assets/'metadata.json')
     if metadata.get('backend')!='local':raise ValueError('Prepare this workflow with the local backend before dispatching it.')
     if metadata.get('execution_platform',platform.system())!=platform.system():raise ValueError('Prepare these local batches again on this operating system before dispatching them.')
+    from slurmy import pair_memory
     rows=[json.loads(line) for line in (assets/'manifest.jsonl').read_text().splitlines()]
     capacity=settings()
     for row in rows:
         if row['cores']>capacity['max_cores']:raise ValueError('A solver requests more cores than the local execution budget. Increase the local budget or reduce solver cores.')
-        if row['mem_limit'] and math.ceil(row['mem_limit']/2**20)>capacity['memory_mib']:raise ValueError('A solver memory limit exceeds the local execution budget.')
+        # The larger of the solver's and its certifier's memory limits, as for SLURM.
+        if pair_memory(row) and math.ceil(pair_memory(row)/2**20)>capacity['memory_mib']:raise ValueError('A solver or certifier memory limit exceeds the local execution budget.')
     identifier=workflow.name+'_'+str(int(time.time()))+'_'+uuid.uuid4().hex[:10]
     job=job_path(identifier);job.parent.mkdir(parents=True,exist_ok=True)
     shutil.copytree(assets,job)
@@ -374,9 +376,10 @@ def worker(identifier):
                 reserve_build(job,state)
                 commit_inputs(job);(job/'inputs-ready').touch()
                 state['active']={};atomic_json(job/'local-state.json',state)
+            from slurmy import pair_memory
             metadata=read_json(job/'metadata.json');rows=[json.loads(line) for line in (job/'manifest.jsonl').read_text().splitlines()]
             requests={i:dict(cores=max(rows[t]['cores'] for t in ids),reserved=settings()['max_cores'] if any(rows[t]['exclusive_cpu'] or rows[t]['exclusive_node'] for t in ids) else max(rows[t]['cores'] for t in ids),threads=max(rows[t]['threads_per_core'] for t in ids),
-                             memory=max(math.ceil(rows[t]['mem_limit']/2**20) or settings()['memory_mib'] for t in ids))
+                             memory=max(math.ceil(pair_memory(rows[t])/2**20) or settings()['memory_mib'] for t in ids))
                       for i,ids in enumerate(metadata['planned_batch_tasks'])}
             attempted=set();finished=set()
             while True:

@@ -855,6 +855,55 @@ error separately. Disabling postprocessing adds no processing allowance.
 Workflow definitions, generated CSVs, duplication and portable export/import
 retain the effective processor and any solver overrides.
 
+## Certifying Solver Output
+
+A solver's **Certifier** checks the certificate the solver wrote, e.g. a Lean proof
+that KoAT3 produced. In `solvers.csv` and `solver-problem-pairs.csv` it is described by
+these optional columns (old files without them keep working):
+
+| Column | Meaning |
+| --- | --- |
+| `certifier_directory`, `certifier_command` | the folder the certifier runs from, uploaded like a solver root, and its invocation; both empty for no certifier |
+| `certifier_wc_limit`, `certifier_cpu_limit`, `certifier_mem_limit` | the certifier's own limits, as for the solver; empty for the solver's |
+| `certifier_required` | `true` to make a Success depend on the certificate |
+
+`{{certificate}}` is a file path of the pair's own, in its temporary folder, so pairs
+running in parallel never share it. It can be used in the solver's invocation (where
+the solver writes the certificate), the certifier's, and the postprocessor's. The
+certifier's invocation also has `{{problem}}`, `{{cores}}`, and its own limits as
+`{{cpu_limit}}`, `{{wc_limit}}`, `{{mem_limit}}` and `{{mem_limit_mib}}`; a `cluster:`
+executable already exists on the cluster, as for solvers.
+
+`call.sh` runs the certifier after the solver and its postprocessor, only when the
+postprocessor reports a Success (in the SZS ontology), the solver stayed within its
+limits, and the solver wrote a non-empty certificate (a file or a folder); a Success
+without a certificate is `no-certificate`. It runs `certify.sh` under the workflow's
+resource limiter, rendered with the certifier's limits and its own log files
+(`certifier_limiter.sh`), so the solver's measurements stay the solver's alone.
+`certify.sh` writes the certifier's own exit status to a file, which decides the
+verdict: limiters such as runsolver exit with 0 whatever their child did. Exit status 0
+means the certificate holds; 126 and 127 (the certifier could not be run), 128 or more
+(it was killed), no status file (e.g. its folder is missing), or a time or memory limit
+mean it could not be checked; any other status means it was rejected. A Stop during
+the check leaves the pair unfinished, so **Resume** runs it again. The macOS local
+backend does the same in `portable_runtime.py`.
+
+`postprocessing.py --certifier RESULT` then reads the postprocessor's report again and
+adds the verdict to the pair's postprocessing data: `certifier` (`certified`, `rejected`, `no-certificate`,
+`timeout`, `memory-out`, `error` or `interrupted`), the certifier's `certifier_cpu`,
+`certifier_wall`, `certifier_memory_kib` and `certifier_return_code` (the certifier's
+exit status), and, only for a Success, `certified=yes`, `no` or
+`unchecked` (as `TermComp.py --require-certificate` reports it) and a text after the
+`display` text. With `certifier_required=true`, a Success whose certificate was
+rejected or missing becomes an Error, and one whose certificate could not be checked
+Unknown; the solver's status is kept as `claimed_status`. The result CSV's columns are
+unchanged.
+
+A certifier is part of the pair's identity (`task_key`) only when it is set, so pairs
+without one keep their keys. Batch planning adds the certifier's WC limit plus 30
+seconds per pair, and requests memory for the larger of the solver's and the
+certifier's memory limits (`slurmy.pair_memory`), on SLURM and in the local backend.
+
 
 Cluster Problem and Axiom Paths
 ------------------------------

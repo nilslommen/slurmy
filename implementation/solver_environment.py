@@ -3,7 +3,7 @@ import re
 import shlex
 
 PLACEHOLDER = re.compile(r'\{\{([a-z_]+)\}\}')
-PLACEHOLDERS = {'problem','cores','cpu_limit','wc_limit','mem_limit','mem_limit_mib','cpus'}
+PLACEHOLDERS = {'problem','cores','cpu_limit','wc_limit','mem_limit','mem_limit_mib','cpus','certificate'}
 
 NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 

@@ -70,7 +70,8 @@ def summary_data(outcomes):
 
 def matrix_data(matrix, problem_name):
     """The Solver-Problem Pairs Table: every problem and solver, with cells as [kind index, CPU, WC], followed by
-    the postprocessor's display text if it reported one."""
+    the postprocessor's display text if it reported one (or one with a certificate verdict), and the certificate's
+    verdict (certified=yes, no or unchecked) if there is one."""
     kinds, index = [], {}
     rows = []
     for path in matrix['problems']:
@@ -86,14 +87,15 @@ def matrix_data(matrix, problem_name):
                 index[key] = len(kinds)
                 kinds.append(dict(code=cell['code'], label=cell['label'], success=cell['success'],
                                   finished=cell['finished'], outcome=list(outcome), state=cell.get('state', '')))
-            row.append([index[key], seconds(cell['cpu']), seconds(cell['wall'])] + ([cell['display']] if 'display' in cell else []))
+            row.append([index[key], seconds(cell['cpu']), seconds(cell['wall'])] + ([cell.get('display', '')] if 'display' in cell or 'certified' in cell else [])
+                       + ([cell['certified']] if 'certified' in cell else []))
         rows.append(row)
     outcomes = []
     for kind in kinds:
         if kind['outcome'] not in outcomes:
             outcomes.append(kind['outcome'])
     return dict(problems=[dict(path=path, name=problem_name(path), shown=matrix['paths'][path]) for path in matrix['problems']],
-                solvers=list(matrix['solvers']), kinds=kinds, rows=rows,
+                solvers=list(matrix['solvers']), kinds=kinds, rows=rows, certifying=bool(matrix.get('certifying')),
                 outcomes=[dict(label=label, source=source, name=full_label(label, source)) for label, source in outcomes])
 
 
