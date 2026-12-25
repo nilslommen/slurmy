@@ -74,7 +74,7 @@ function problemOrder() {
 }
 function shown() {
   const columns = solverOrder().filter(s => !state.solvers.size || state.solvers.has(solvers[s]));
-  const text = search.value.trim().toLowerCase(), found = p => !text || problems[p].path.toLowerCase().includes(text);
+  const text = search.value.trim().toLowerCase(), found = p => !text || problems[p].shown.toLowerCase().includes(text);
   const matches = p => found(p) && (!state.statuses.size || columns.some(s => { const kind = kindAt(p, s); return kind && state.statuses.has(outcomeKey(kind.outcome)); }));
   return {columns, problemRows: problemOrder().filter(matches)};
 }
@@ -114,7 +114,7 @@ function render() {
   head.append(names, summaryRow, timesRow);
   const body = make('tbody');
   for (const p of problemRows.slice(state.page * perPage, (state.page + 1) * perPage)) {
-    const tr = make('tr'), name = make('th', state.fullPaths ? problems[p].path : problems[p].name); name.title = problems[p].path; tr.append(name);
+    const tr = make('tr'), name = make('th', state.fullPaths ? problems[p].shown : problems[p].name); name.title = problems[p].path; tr.append(name);
     for (const s of columns) tr.append(cell(p, s));
     body.append(tr);
   }

@@ -947,7 +947,7 @@ $('#connection-test')?.addEventListener('click',async()=>{
   const body=el('tbody');
   for(const row of data.rows){
    const tr=el('tr'),name=el('th');name.scope='row';const first=row.cells.find(Boolean);
-   const shown=fullPaths?row.problem:row.name;
+   const shown=fullPaths?row.path||row.problem:row.name;
    const text=first?link(shown,`/jobs/${jobId}/problems/${first.id}?`+params({})):el('span',shown);text.classList.add('problem-name');text.title=row.problem;name.append(text);
    tr.append(name,...row.cells.map(cell));body.append(tr);
   }

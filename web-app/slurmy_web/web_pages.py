@@ -92,7 +92,7 @@ def matrix_data(matrix, problem_name):
     for kind in kinds:
         if kind['outcome'] not in outcomes:
             outcomes.append(kind['outcome'])
-    return dict(problems=[dict(path=path, name=problem_name(path)) for path in matrix['problems']],
+    return dict(problems=[dict(path=path, name=problem_name(path), shown=matrix['paths'][path]) for path in matrix['problems']],
                 solvers=list(matrix['solvers']), kinds=kinds, rows=rows,
                 outcomes=[dict(label=label, source=source, name=full_label(label, source)) for label, source in outcomes])
 

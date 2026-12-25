@@ -356,8 +356,9 @@ A job's page updates while the job runs.
   short display text if it reports one (e.g. `O(n^2), certified`). Solvers are
   ordered by decreasing Success count, ties by average time. It can be sorted,
   searched by problem name or path, filtered and paged, and downloaded with
-  **Download as CSV**. **Show full paths** shows each problem's full path instead
-  of its file name. Unfinished pairs show as `INP` with their queued, pending or
+  **Download as CSV**. **Show full paths** shows each problem's path from its git
+  clone (e.g. `ITS/…/01.ari`), or else from the folder the problems share,
+  instead of its file name. Unfinished pairs show as `INP` with their queued, pending or
   running state.
 - **Solver-Problem Pairs** lists every pair with its status, node, CPU and WC
   time, memory and output. Hover over a status for details.

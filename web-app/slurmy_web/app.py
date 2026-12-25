@@ -257,7 +257,8 @@ def pair_matrix(job):
         if isinstance(display, str) and display.strip():
             cells[key]['display'] = display.strip()[:60]
     ordered_solvers = sorted(solvers, key=lambda name: (-success[name], name.casefold()))
-    return dict(problems=sorted(problems, key=problems.get), solvers=ordered_solvers,
+    problems = sorted(problems, key=problems.get)
+    return dict(problems=problems, paths=shown_paths(job, problems), solvers=ordered_solvers,
                 success=[success[name] for name in ordered_solvers], cells=cells,
                 summary=[dict(success=success[name], no_success=no_success[name], problems=solver_problems[name],
                               **average_success_times(success_times.get(name))) for name in ordered_solvers])
@@ -302,12 +303,12 @@ def matching_problems(matrix, problems, selected, solvers=None):
     return [path for path in problems if any(matches(matrix['cells'].get((path, solver))) for solver in (solvers or matrix['solvers']))]
 
 
-def searched_problems(problems):
-    """Problems whose path (and so name) contains the search query argument, ignoring case."""
+def searched_problems(matrix, problems):
+    """Problems whose shown path (and so name) contains the search query argument, ignoring case."""
     text = request.args.get('search', '').strip().casefold()
     if len(text) > 500:
         abort(400, 'Search text is too long.')
-    return [path for path in problems if text in str(path).casefold()] if text else problems
+    return [path for path in problems if text in matrix['paths'][path].casefold()] if text else problems
 
 
 def wanted_outcomes(selected):
@@ -343,6 +344,29 @@ def filtered_summary(matrix, selected, solvers=None):
 
 def problem_name(path):
     return PurePosixPath(str(path).removeprefix('tptp:')).name or str(path)
+
+
+def shown_paths(job, problems):
+    """Each problem's path as the Solver-Problem Pairs Table shows it: from the git clone it came
+    from (see Git Versions), e.g. ITS/Brockschmidt_16/01.ari, or else from the folder that the
+    job's other problems outside clones share."""
+    metadata = getattr(job, 'metadata', None) or {}
+    roots = sorted({record['folder'].rstrip('/') + '/' for record in metadata.get('git_versions') or []
+                    if record.get('kind') == 'problems' and record.get('folder')}, key=len, reverse=True)
+    shown, rest = {}, []
+    for path in problems:
+        root = next((root for root in roots if str(path).startswith(root)), None)
+        if root:
+            shown[path] = str(path)[len(root):]
+        else:
+            rest.append(path)
+    try:
+        common = os.path.commonpath([str(PurePosixPath(path).parent) for path in rest]) if rest else ''
+    except ValueError:  # local and cluster problems together
+        common = ''
+    prefix = common.rstrip('/') + '/' if common.strip('/') else ''
+    shown.update((path, str(path)[len(prefix):]) for path in rest)
+    return shown
 
 
 def history_outcomes(job):
@@ -1368,10 +1392,10 @@ def create_app():
         all_problems = len(problems)
         selected = selected_outcomes()
         solvers = selected_solvers(matrix)
-        problems = matching_problems(matrix, searched_problems(problems), selected, solvers)
+        problems = matching_problems(matrix, searched_problems(matrix, problems), selected, solvers)
         summary = filtered_summary(matrix, selected, solvers)
         page = problems[page_number * per_page:(page_number + 1) * per_page]
-        rows = [dict(problem=path, name=problem_name(path),
+        rows = [dict(problem=path, name=problem_name(path), path=matrix['paths'][path],
                      cells=[matrix['cells'].get((path, solver)) for solver in solvers]) for path in page]
         return jsonify(solvers=solvers, success=[counts['success'] for counts in summary], summary=summary, rows=rows,
                        all_solvers=len(matrix['solvers']),
@@ -1692,7 +1716,7 @@ def create_app():
         all_problems = len(problems)
         selected = selected_outcomes()
         solvers = selected_solvers(matrix)
-        problems = matching_problems(matrix, searched_problems(problems), selected, solvers)
+        problems = matching_problems(matrix, searched_problems(matrix, problems), selected, solvers)
         summary = filtered_summary(matrix, selected, solvers)
         stream = io.StringIO(newline='')
         writer = csv.writer(stream)
