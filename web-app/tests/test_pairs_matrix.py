@@ -49,6 +49,15 @@ class PairsMatrixTests(unittest.TestCase):
         self.assertIn('>Sort problems by name</button>', html)
 
 
+    def test_problem_paths_start_in_their_git_clone_or_shared_folder(self):
+        from slurmy_web.app import shown_paths
+        job = NS(metadata={'git_versions': [dict(kind='problems', folder='/home/u/TPDB-ARI'), dict(kind='solver', folder='/home/u')]})
+        problems = ['/home/u/TPDB-ARI/ITS/B/01.ari', '/data/x/Y/a.p', '/data/x/Z/b.p']
+        self.assertEqual(shown_paths(job, problems), {'/home/u/TPDB-ARI/ITS/B/01.ari': 'ITS/B/01.ari', '/data/x/Y/a.p': 'Y/a.p', '/data/x/Z/b.p': 'Z/b.p'})
+        # without clones, and with local and cluster problems mixed (nothing in common)
+        self.assertEqual(shown_paths(NS(), ['/T/A.p']), {'/T/A.p': 'A.p'})
+        self.assertEqual(shown_paths(NS(), ['/T/A.p', 'tptp:/shared/P/B.p']), {'/T/A.p': '/T/A.p', 'tptp:/shared/P/B.p': 'tptp:/shared/P/B.p'})
+
     def test_interrupted_pairs_are_szs_stopped(self):
         from slurmy_web.app import call_outcome
         stopped = result(status='interrupted')
@@ -283,8 +292,9 @@ class PairsMatrixTests(unittest.TestCase):
         data = client.get('/api/jobs/example/matrix?host=testcluster&search=eq').get_json()
         self.assertEqual([row['name'] for row in data['rows']], ['B+Eq.p'])
         self.assertEqual((data['total_problems'], data['all_problems']), (1, 2))
-        # the directory matches too, so every problem under /T/ is found
-        self.assertEqual(client.get('/api/jobs/example/matrix?host=testcluster&search=/t/').get_json()['total_problems'], 2)
+        # only the shown path is searched, not the folder all problems share
+        self.assertEqual(client.get('/api/jobs/example/matrix?host=testcluster&search=/t/').get_json()['total_problems'], 0)
+        self.assertEqual([row['path'] for row in client.get('/api/jobs/example/matrix?host=testcluster').get_json()['rows']], ['B+Eq.p', 'A.p'])
         # combined with a status filter: A.p has GaveUp but does not match the search
         self.assertEqual(client.get('/api/jobs/example/matrix?host=testcluster&search=eq&outcome=GaveUp&origin=solver').get_json()['total_problems'], 0)
         rows = list(csv.reader(io.StringIO(client.get('/api/jobs/example/matrix.csv?host=testcluster&search=A.p').get_data(as_text=True))))
