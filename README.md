@@ -355,8 +355,10 @@ A job's page updates while the job runs.
   solver, each entry giving the status and CPU/WC time, and a postprocessor's
   short display text if it reports one (e.g. `O(n^2), certified`). Solvers are
   ordered by decreasing Success count, ties by average time. It can be sorted,
-  filtered and paged, and downloaded with **Download as CSV**. Unfinished pairs show as `INP`
-  with their queued, pending or running state.
+  searched by problem name or path, filtered and paged, and downloaded with
+  **Download as CSV**. **Show full paths** shows each problem's full path instead
+  of its file name. Unfinished pairs show as `INP` with their queued, pending or
+  running state.
 - **Solver-Problem Pairs** lists every pair with its status, node, CPU and WC
   time, memory and output. Hover over a status for details.
 - **Solver-Problem Pair Output** shows a pair's output streams: the solver's
@@ -418,8 +420,8 @@ The arrow menu offers:
   results completed (or changed) since the previous StarExec-format download.
 - **Download web pages**: standalone copies of the Solver Results Summary and the
   Solver-Problem Pairs Table, with the job's data embedded (`index.html` links
-  them). They open in any browser without Slurmy and keep sorting, filtering,
-  paging and CSV export. The 3D plot and pair outputs are not included.
+  them). They open in any browser without Slurmy and keep sorting, searching,
+  filtering, paging and CSV export. The 3D plot and pair outputs are not included.
 - **Download details for debugging**: everything, including diagnostics, SLURM
   logs and plans. `CONTENTS.txt` explains the layout. Needs rsync.
 - **Choose download folder…**: the job's `TOP` folder. It is remembered for the
