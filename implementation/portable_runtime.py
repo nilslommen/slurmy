@@ -275,7 +275,7 @@ def run_pair(job,row,batch_id,cancel=lambda:False):
             update('postprocessing')
             with post.open('wb') as out,post_err.open('wb') as error:
                 analysis=supervise(['bash',str(call/'postprocess.sh'),str(paths['SOLVER_STDOUT_LOG']),str(paths['SOLVER_STDERR_LOG'])],
-                    environment=environment,wall_limit=row['postprocessor_timeout'],stdout=out,stderr=error,cancel=cancel)
+                    environment={**environment,'SOLVER_STATUS':'unknown' if metrics['status']=='ok' else metrics['status']},wall_limit=row['postprocessor_timeout'],stdout=out,stderr=error,cancel=cancel)
             post_code=analysis['return_code']
             if analysis['status']=='interrupted':post_error='Postprocessing interrupted.'
             elif analysis['timed_out']:post_error=f'Postprocessor timed out after {row["postprocessor_timeout"]} seconds.'

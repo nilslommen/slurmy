@@ -1,6 +1,7 @@
 """Protocol parsing and the bundled solver adapter's command line contract."""
 import _bootstrap  # noqa: F401 -- support direct unittest discovery
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -154,6 +155,23 @@ szs status Wrong
         self.assertEqual(run('WORST_CASE(?, O(1))\n')['display'], 'O(1)')
         unknown = run('WORST_CASE(?, ?)\n')
         self.assertEqual((unknown['status'], unknown['display']), ('GaveUp', 'MAYBE'))
+
+    def test_termcomp_no_answer(self):
+        script = ROOT/'postprocessors/TermComp.py'
+        def run(solver_status):
+            with tempfile.TemporaryDirectory() as folder:
+                out, err = Path(folder)/'out', Path(folder)/'err'
+                out.write_text('Exception\n'); err.write_text('')
+                environment = {name: value for name, value in os.environ.items() if name != 'SOLVER_STATUS'}
+                if solver_status is not None:
+                    environment['SOLVER_STATUS'] = solver_status
+                result = subprocess.run([sys.executable, str(script), str(out), str(err)], env=environment,
+                                        capture_output=True, text=True, check=True)
+                return parse_data(result.stdout)
+        # A run within its limits without an answer crashed; a limit or error is left to Slurmy.
+        self.assertEqual(run('unknown'), {'status': 'Error', 'display': 'no answer'})
+        for solver_status in ('time-limit', 'memory-limit', 'resource-limiter-error', None):
+            self.assertEqual(run(solver_status), {})
 
     def test_termcomp_certificates(self):
         script = ROOT/'postprocessors/TermComp.py'

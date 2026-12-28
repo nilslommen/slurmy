@@ -41,9 +41,13 @@ certificate, and an Error (ERR) with a rejected one. An answer whose
 certificate was neither checked nor rejected (e.g. the solver was stopped
 during the check by a time or memory limit, or did not try to certify) gets no
 status, thus Slurmy reports the limit or what else it knows from running the
-solver; it is kept as ``SZS data certified=unchecked``. If the solver gave no
-answer at all, nothing is reported and Slurmy uses what it knows from running
-the solver.
+solver; it is kept as ``SZS data certified=unchecked``.
+
+If the solver gave no answer at all although it stayed within its limits (Slurmy
+would report it as unknown, as it says in the environment variable SOLVER_STATUS),
+it crashed, whatever its exit status: it is reported as an Error (ERR), shown as
+"no answer". Otherwise nothing is reported, and Slurmy reports the limit or what
+else it knows from running the solver.
 
 This is for a solver that checks its certificate itself. A solver can instead
 write its certificate to ``{{certificate}}`` for a separate Certifier (see the
@@ -51,6 +55,7 @@ implementation README), which then decides; leave out ``--require-certificate``
 in that case, as the solver's output has no certificate lines.
 """
 import argparse
+import os
 import re
 
 _VERDICT = re.compile(r'^\s*(YES|NO|MAYBE)\s*$')
@@ -103,6 +108,11 @@ def main(argv=None):
         # A file could not be read: exit with status 1, which Slurmy reports as a postprocessing error.
         parser.exit(1, f'{parser.prog}: {exc}\n')
     if not answer:
+        # Within its limits but without an answer: a crash, even with exit status 0. Limits and
+        # other errors are left to Slurmy, which knows them.
+        if os.environ.get('SOLVER_STATUS') == 'unknown':
+            print('SZS data status=Error')
+            print('SZS data display=no answer')
         return
     proved = answer in ('YES', 'NO') or lower not in ('', '?') or upper not in ('', '?')
     if not proved:

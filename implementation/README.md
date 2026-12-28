@@ -773,6 +773,9 @@ using either disables automatic filename arguments. `{{solver}}` is the solver
 configuration name. Solver limit placeholders and `{{problem}}` are also
 available. Leave placeholders unquoted: Slurmy inserts shell-safe values.
 For example: `python3 parse.py --solver {{solver}} --out {{stdout}} --err {{stderr}}`.
+The environment variable `SOLVER_STATUS` says how the run ended, as Slurmy reports it
+when the postprocessor gives no status: `time-limit`, `memory-limit`, `worker-error`,
+`resource-limiter-error`, or else `unknown`.
 
 Postprocessor stdout may contain any report text. Lines of this form also define
 result fields; whitespace around `=` is optional:
@@ -831,8 +834,10 @@ these answers:
 | `WORST_CASE(LOWER, UPPER)` | complexity bounds, `?` for an unknown one | Success | the upper bound, after the lower one if that is known |
 | `MAYBE`, or both bounds `?` | nothing proved | GaveUp | `MAYBE` |
 
-The answer is kept as `answer`, and the bounds as `lower` and `upper`. Without an
-answer nothing is reported, and Slurmy uses what it knows from running the solver.
+The answer is kept as `answer`, and the bounds as `lower` and `upper`. A solver that
+stayed within its limits (`SOLVER_STATUS` is `unknown`) but gave no answer crashed,
+whatever its exit status: it is an Error (ERR), shown as `no answer`. Otherwise, without
+an answer nothing is reported, and Slurmy reports the limit.
 A proved answer whose KoAT3 certificate was checked is marked `certified` in the table
 (`certified=yes`), and one whose certificate was rejected `non-certified`
 (`certified=no`). Neither changes the status.

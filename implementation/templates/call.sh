@@ -159,6 +159,14 @@ read_postprocessing() {
 if (( ! interrupted )) && [[ ${POSTPROCESSOR_MODE:-default} != none ]]; then
     export POSTPROCESSOR_LOG="$work/$stem.postprocessor.log"
     export POSTPROCESSOR_STDERR_LOG="$work/$stem.postprocessor-stderr.log"
+    # How the run ended, as reported when the postprocessor gives no status (see the precedence below).
+    if [[ "$memory_out" == true ]]; then SOLVER_STATUS=memory-limit
+    elif [[ "$timed_out" == true ]]; then SOLVER_STATUS=time-limit
+    elif [[ -z "$child" ]] && (( limiter_code == 124 || limiter_code == 137 )); then SOLVER_STATUS=worker-error
+    elif [[ -z "$child" ]] && (( limiter_code != 0 )); then SOLVER_STATUS=resource-limiter-error
+    else SOLVER_STATUS=unknown
+    fi
+    export SOLVER_STATUS
     [[ -f "$SOLVER_LOG" ]] || : > "$SOLVER_LOG"
     [[ -f "$SOLVER_STDERR_LOG" ]] || : > "$SOLVER_STDERR_LOG"
     post_timeout=${POSTPROCESSOR_TIMEOUT:-30}

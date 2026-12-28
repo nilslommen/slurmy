@@ -14,7 +14,8 @@ TEMPLATES=Path(__file__).parent.parent/'templates'
 
 
 class SolverLimitTests(unittest.TestCase):
-    def run_pair(self, output, expected, code=1, stderr=False, computer_info=False, timestamp=False, info_exit=0, wall_limit=3, delay=0, signal=None):
+    def run_pair(self, output, expected, code=1, stderr=False, computer_info=False, timestamp=False, info_exit=0, wall_limit=3, delay=0, signal=None,
+                 postprocess=None, timeout='false'):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
             for name in ['calls/0','rootfs/runtime','results/index','progress']:(root/name).mkdir(parents=True)
@@ -31,11 +32,12 @@ if [[ " $* " == *' --timestamp '* ]]; then printf '0.00/0.00\\t'; fi
 printf '%% Computer : test-node\\n'
 exit '''+str(info_exit)+'\n')
             (root/'payload').write_text(output)
+            if postprocess is not None:(root/'calls/0/postprocess.sh').write_text(postprocess)
             (root/'timed_call.sh').write_text('''#!/bin/bash
 sleep '''+str(delay)+'''
 '''+('[[ -f "$JOB_DIR/info-arguments" ]] || exit 99\n' if computer_info else '')+'''cp "$JOB_DIR/payload" "${'''+('SOLVER_STDERR_LOG' if stderr else 'SOLVER_LOG')+'''}"
 touch "$SOLVER_LOG" "$SOLVER_STDERR_LOG"
-printf 'TIMEOUT=false\\nMEMOUT=false\\nWCTIME=1.01\\nCPUTIME=0.9\\n' > "$VAR_FILE"
+printf 'TIMEOUT='''+timeout+'''\\nMEMOUT=false\\nWCTIME=1.01\\nCPUTIME=0.9\\n' > "$VAR_FILE"
 printf \''''+(f'Child ended because it received signal {signal} (SIGNAL)' if signal else f'Child status: {code}')+'''\\n' > "$WATCHER_LOG"
 exit '''+str(code)+'\n')
             result=subprocess.run(['bash',str(TEMPLATES/'call.sh'),'0','0'],env={**os.environ,'JOB_DIR':str(root)},capture_output=True,text=True,timeout=max(10,delay+10))
@@ -112,6 +114,15 @@ exit '''+str(code)+'\n')
                 self.run_pair('% SZS status Theorem\n','ok',code=code)
         # A crash ends the solver too: runsolver then names the signal instead of a status.
         self.run_pair('Segmentation fault\n','unknown',code=139,signal=11)
+
+    def test_postprocessor_sees_how_the_run_ended(self):
+        # The postprocessor gets the status Slurmy reports without one from it, and may replace it.
+        post='#!/usr/bin/env bash\necho "SZS data ended=$SOLVER_STATUS"\n[[ $SOLVER_STATUS != unknown ]] || echo "SZS data status=Error"\n'
+        for code,timeout,ended,expected in [(0,'false','unknown','solver-error'),(1,'false','unknown','solver-error'),
+                                            (0,'true','time-limit','time-limit')]:
+            with self.subTest(ended=ended):
+                row=self.run_pair('no answer\n',expected,code=code,postprocess=post,timeout=timeout)
+                self.assertIn(f'"ended": "{ended}"',row['postprocess_data'])
 
     def test_unrelated_text_and_success_are_not_overridden(self):
         self.run_pair('syntax error around Time limit\n','unknown')
